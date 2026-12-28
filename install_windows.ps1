@@ -22,8 +22,12 @@ if (-not (Test-Path (Join-Path $GameDir "SWZeroCompany"))) {
 
 $PayloadDir = $Root
 $TempDir = $null
-if (-not (Test-Path (Join-Path $PayloadDir "Layer2_Runtime_Optimizer\GameDir\SWZeroCompany\Binaries\Win64\ue4ss\UE4SS.dll"))) {
-    Write-Host "Downloading latest release bundle from GitHub Releases..."
+$NeedDownload = -not (
+    (Test-Path (Join-Path $PayloadDir "Layer1_Pak_And_Config\GameDir\SWZeroCompany\Content\Paks\~mods\ZZZ_SteamDeckV3_Meshes_P.utoc")) -and
+    (Test-Path (Join-Path $PayloadDir "Layer2_Runtime_Optimizer\GameDir\SWZeroCompany\Binaries\Win64\version.dll"))
+)
+if ($NeedDownload) {
+    Write-Host "Downloading latest v3.0 release bundle from GitHub Releases..."
     $TempDir = Join-Path $env:TEMP ("swzc_deck60_" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
     $zipPath = Join-Path $TempDir "bundle.zip"
@@ -34,7 +38,8 @@ if (-not (Test-Path (Join-Path $PayloadDir "Layer2_Runtime_Optimizer\GameDir\SWZ
 }
 
 try {
-    New-Item -ItemType Directory -Force -Path (Join-Path $GameDir "SWZeroCompany\Content\Paks\~mods") | Out-Null
+    $ModsDst = Join-Path $GameDir "SWZeroCompany\Content\Paks\~mods"
+    New-Item -ItemType Directory -Force -Path $ModsDst | Out-Null
     New-Item -ItemType Directory -Force -Path $LocalCfg | Out-Null
 
     foreach ($f in @("Engine.ini","DeviceProfiles.ini","Scalability.ini","GameUserSettings.ini")) {
@@ -45,52 +50,72 @@ try {
         }
     }
 
+    # Remove legacy v2.0 mesh archive if present
+    foreach ($old in @("ZZZ_SteamDeckV2_Meshes_P.utoc","ZZZ_SteamDeckV2_Meshes_P.ucas","ZZZ_SteamDeckV2_Meshes_P.pak")) {
+        $op = Join-Path $ModsDst $old
+        if (Test-Path $op) { Remove-Item $op -Force }
+    }
+
     # Layer 1
-    Copy-Item (Join-Path $PayloadDir "Layer1_Pak_And_Config\GameDir\SWZeroCompany\Content\Paks\~mods\ZZZ_SteamDeck60_P.pak") `
-              (Join-Path $GameDir "SWZeroCompany\Content\Paks\~mods\ZZZ_SteamDeck60_P.pak") -Force
+    $ModsSrc = Join-Path $PayloadDir "Layer1_Pak_And_Config\GameDir\SWZeroCompany\Content\Paks\~mods"
+    Copy-Item (Join-Path $ModsSrc "ZZZ_SteamDeck60_P.pak") (Join-Path $ModsDst "ZZZ_SteamDeck60_P.pak") -Force
+    foreach ($meshFile in @("ZZZ_SteamDeckV3_Meshes_P.utoc","ZZZ_SteamDeckV3_Meshes_P.ucas","ZZZ_SteamDeckV3_Meshes_P.pak")) {
+        $mp = Join-Path $ModsSrc $meshFile
+        if (Test-Path $mp) {
+            Copy-Item $mp (Join-Path $ModsDst $meshFile) -Force
+        }
+    }
     foreach ($cfg in @("Engine.ini","DeviceProfiles.ini","Scalability.ini")) {
         Copy-Item (Join-Path $PayloadDir "Layer1_Pak_And_Config\SavedConfig\Windows\$cfg") (Join-Path $LocalCfg $cfg) -Force
     }
     $gusDst = Join-Path $LocalCfg "GameUserSettings.ini"
     if (-not (Test-Path $gusDst)) {
         Copy-Item (Join-Path $PayloadDir "Layer1_Pak_And_Config\SavedConfig\Windows\GameUserSettings.ini") $gusDst -Force
+    } else {
+        $txt = Get-Content $gusDst -Raw
+        $txt = [regex]::Replace($txt, '(?m)^UpscaleType=TAAU\s*$', 'UpscaleType=TAA')
+        Set-Content -Path $gusDst -Value $txt -NoNewline
+        Write-Host "[OK] Preserved existing GameUserSettings.ini (upscaling & personal settings kept)"
     }
-    Write-Host "[OK] Installed Layer 1 (ZZZ_SteamDeck60_P.pak + Configs)"
+    Write-Host "[OK] Installed Layer 1 (ZZZ_SteamDeck60_P.pak + ZZZ_SteamDeckV3_Meshes_P.* + Configs)"
 
-    # Layer 2
+    # Layer 2 (UE4SS-FREE native C++20 version.dll)
     $Win64Dst = Join-Path $GameDir "SWZeroCompany\Binaries\Win64"
     $L2Src = Join-Path $PayloadDir "Layer2_Runtime_Optimizer\GameDir\SWZeroCompany\Binaries\Win64"
-    Copy-Item (Join-Path $L2Src "dwmapi.dll") (Join-Path $Win64Dst "dwmapi.dll") -Force
+    Copy-Item (Join-Path $L2Src "version.dll") (Join-Path $Win64Dst "version.dll") -Force
+
+    # Migrate legacy SWZC_DeckOptimizer Lua users off UE4SS (keep UE4SS only if other mods exist)
     $Ue4ssDst = Join-Path $Win64Dst "ue4ss"
-    $Ue4ssSrc = Join-Path $L2Src "ue4ss"
-    if (-not (Test-Path $Ue4ssDst)) {
-        Copy-Item $Ue4ssSrc $Ue4ssDst -Recurse -Force
-    } else {
-        Copy-Item (Join-Path $Ue4ssSrc "UE4SS.dll") (Join-Path $Ue4ssDst "UE4SS.dll") -Force
-        Copy-Item (Join-Path $Ue4ssSrc "UE4SS_Signatures\*") (Join-Path $Ue4ssDst "UE4SS_Signatures") -Recurse -Force
-        $iniDst = Join-Path $Ue4ssDst "UE4SS-settings.ini"
-        if ((Test-Path $iniDst) -and -not (Test-Path "$iniDst.orig.bak")) {
-            Copy-Item $iniDst "$iniDst.orig.bak" -Force
+    if (Test-Path $Ue4ssDst) {
+        $OldMod = Join-Path $Ue4ssDst "Mods\SWZC_DeckOptimizer"
+        if (Test-Path $OldMod) {
+            Remove-Item $OldMod -Recurse -Force
+            Write-Host "[OK] Removed legacy SWZC_DeckOptimizer Lua mod"
         }
-        Copy-Item (Join-Path $Ue4ssSrc "UE4SS-settings.ini") $iniDst -Force
-        New-Item -ItemType Directory -Force -Path (Join-Path $Ue4ssDst "Mods\SWZC_DeckOptimizer") | Out-Null
-        Copy-Item (Join-Path $Ue4ssSrc "Mods\shared") (Join-Path $Ue4ssDst "Mods") -Recurse -Force
-        Copy-Item (Join-Path $Ue4ssSrc "Mods\SWZC_DeckOptimizer\*") (Join-Path $Ue4ssDst "Mods\SWZC_DeckOptimizer") -Recurse -Force
         $modsTxt = Join-Path $Ue4ssDst "Mods\mods.txt"
         if (Test-Path $modsTxt) {
             $c = Get-Content $modsTxt -Raw
-            if ($c -notmatch '(?m)^SWZC_DeckOptimizer\s*:') {
-                Add-Content -Path $modsTxt -Value "`r`nSWZC_DeckOptimizer : 1"
-            } else {
-                $c = [regex]::Replace($c, '(?m)^SWZC_DeckOptimizer\s*:\s*0', 'SWZC_DeckOptimizer : 1')
-                Set-Content -Path $modsTxt -Value $c -NoNewline
-            }
-        } else {
-            Copy-Item (Join-Path $Ue4ssSrc "Mods\mods.txt") $modsTxt -Force
+            $c = [regex]::Replace($c, '(?m)^SWZC_DeckOptimizer\s*:\s*1', 'SWZC_DeckOptimizer : 0')
+            Set-Content -Path $modsTxt -Value $c -NoNewline
+        }
+        $iniBak = Join-Path $Ue4ssDst "UE4SS-settings.ini.orig.bak"
+        if (Test-Path $iniBak) {
+            Move-Item $iniBak (Join-Path $Ue4ssDst "UE4SS-settings.ini") -Force
+        }
+        $otherMods = @()
+        $modsDir = Join-Path $Ue4ssDst "Mods"
+        if (Test-Path $modsDir) {
+            $otherMods = Get-ChildItem $modsDir -Directory | Where-Object { $_.Name -ne "shared" }
+        }
+        if ($otherMods.Count -eq 0) {
+            $dwm = Join-Path $Win64Dst "dwmapi.dll"
+            if (Test-Path $dwm) { Remove-Item $dwm -Force }
+            Remove-Item $Ue4ssDst -Recurse -Force
+            Write-Host "[OK] Removed legacy UE4SS runtime (no other mods installed)"
         }
     }
-    Write-Host "[OK] Installed Layer 2 (SWZC_DeckOptimizer v1.3 + low-overhead UE4SS runtime)"
-    Write-Host "Done! Launch Star Wars: Zero Company."
+    Write-Host "[OK] Installed Layer 2 (UE4SS-free native C++20 version.dll)"
+    Write-Host "Done! Upscaling (FSR/XeSS/TSR/TAA) is unlocked in the normal in-game Options menu."
 } finally {
     if ($TempDir -and (Test-Path $TempDir)) { Remove-Item -Recurse -Force $TempDir }
 }

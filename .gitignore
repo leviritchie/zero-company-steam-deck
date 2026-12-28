@@ -1,6 +1,9 @@
-# Compiled UE4SS binaries are hosted in GitHub Releases (SWZeroCompany_SteamDeck60.zip)
-# and fetched automatically by install.sh / install_windows.ps1.
+# Compiled native optimizer & large IoStore mesh archives are hosted in GitHub Releases
+# (SWZeroCompany_SteamDeck60.zip) and fetched automatically by install.sh / install_windows.ps1.
 *.dll
 *.pdb
 *.log
 *.zip
+*.ucas
+*.utoc
+ZZZ_SteamDeckV*_Meshes_P.pak

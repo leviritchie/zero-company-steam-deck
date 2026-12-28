@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Star Wars: Zero Company - Steam Deck Optimization Mod Installer (v1.8)
+# Star Wars: Zero Company - Steam Deck Optimization Mod Installer (v3.0 — UE4SS-Free!)
 # Works standalone via:
 #   curl -fsSL https://raw.githubusercontent.com/leviritchie/zero-company-steam-deck/main/install.sh | bash
 # Without Vulkan Frame Generation (no Lossless Scaling required):
@@ -42,13 +42,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Locate complete bundle (Layer 1 + Layer 2 including UE4SS.dll). If running via curl|bash or from git clone
-# without the compiled UE4SS binaries, download the latest GitHub Release archive automatically.
+# Locate complete v3.0 bundle (Layer 1 pak + V3 decimated meshes + native C++20 version.dll).
+# If running via curl|bash or from git clone without release binaries, download latest GitHub Release.
 PAYLOAD_DIR="$SCRIPT_DIR"
 if [ -z "$PAYLOAD_DIR" ] \
    || [ ! -f "$PAYLOAD_DIR/Layer1_Pak_And_Config/GameDir/SWZeroCompany/Content/Paks/~mods/ZZZ_SteamDeck60_P.pak" ] \
-   || [ ! -f "$PAYLOAD_DIR/Layer2_Runtime_Optimizer/GameDir/SWZeroCompany/Binaries/Win64/ue4ss/UE4SS.dll" ]; then
-  echo "Downloading latest Steam Deck optimization bundle from GitHub Releases..."
+   || [ ! -f "$PAYLOAD_DIR/Layer1_Pak_And_Config/GameDir/SWZeroCompany/Content/Paks/~mods/ZZZ_SteamDeckV3_Meshes_P.utoc" ] \
+   || [ ! -f "$PAYLOAD_DIR/Layer2_Runtime_Optimizer/GameDir/SWZeroCompany/Binaries/Win64/version.dll" ]; then
+  echo "Downloading latest Steam Deck v3.0 optimization bundle from GitHub Releases..."
   TMP_DIR="$(mktemp -d)"
   curl -fsSL "$RELEASE_ZIP_URL" -o "$TMP_DIR/bundle.zip"
   unzip -qo "$TMP_DIR/bundle.zip" -d "$TMP_DIR/extracted"
@@ -109,13 +110,14 @@ if [ -z "$COMPAT_ROOT" ]; then
 fi
 
 COMPAT_CFG="$COMPAT_ROOT/pfx/drive_c/users/steamuser/AppData/Local/SWZeroCompany/Saved/Config/Windows"
-mkdir -p "$GAME_DIR/SWZeroCompany/Content/Paks/~mods"
+MODS_DIR="$GAME_DIR/SWZeroCompany/Content/Paks/~mods"
+mkdir -p "$MODS_DIR"
 mkdir -p "$COMPAT_CFG"
 
 echo "Game directory:   $GAME_DIR"
 echo "Proton config:    $COMPAT_CFG"
 
-# Clean up old WindowsEngine.ini overlay from previous version of this repo if present
+# Clean up legacy WindowsEngine.ini overlay if present
 OLD_WIN_ENGINE="$GAME_DIR/SWZeroCompany/Config/Windows/WindowsEngine.ini"
 if [ -f "$OLD_WIN_ENGINE" ]; then
   mv -f "$OLD_WIN_ENGINE" "$OLD_WIN_ENGINE.old.bak"
@@ -130,15 +132,25 @@ for f in Engine.ini DeviceProfiles.ini Scalability.ini GameUserSettings.ini; do
   fi
 done
 
-# Install Layer 1: Pak + Engine/DeviceProfiles/Scalability
-cp -f "$PAYLOAD_DIR/Layer1_Pak_And_Config/GameDir/SWZeroCompany/Content/Paks/~mods/ZZZ_SteamDeck60_P.pak" \
-      "$GAME_DIR/SWZeroCompany/Content/Paks/~mods/"
+# Remove legacy v2.0 decimated mesh archive if upgrading
+rm -f "$MODS_DIR/ZZZ_SteamDeckV2_Meshes_P.utoc" \
+      "$MODS_DIR/ZZZ_SteamDeckV2_Meshes_P.ucas" \
+      "$MODS_DIR/ZZZ_SteamDeckV2_Meshes_P.pak"
+
+# Install Layer 1: Pak + V3 Decimated/Shadow-Stripped Meshes + Engine/DeviceProfiles/Scalability
+cp -f "$PAYLOAD_DIR/Layer1_Pak_And_Config/GameDir/SWZeroCompany/Content/Paks/~mods/ZZZ_SteamDeck60_P.pak" "$MODS_DIR/"
+for ext in utoc ucas pak; do
+  SRC_MESH="$PAYLOAD_DIR/Layer1_Pak_And_Config/GameDir/SWZeroCompany/Content/Paks/~mods/ZZZ_SteamDeckV3_Meshes_P.$ext"
+  if [ -f "$SRC_MESH" ]; then
+    cp -f "$SRC_MESH" "$MODS_DIR/"
+  fi
+done
 cp -f "$PAYLOAD_DIR/Layer1_Pak_And_Config/SavedConfig/Windows/Engine.ini" "$COMPAT_CFG/"
 cp -f "$PAYLOAD_DIR/Layer1_Pak_And_Config/SavedConfig/Windows/DeviceProfiles.ini" "$COMPAT_CFG/"
 cp -f "$PAYLOAD_DIR/Layer1_Pak_And_Config/SavedConfig/Windows/Scalability.ini" "$COMPAT_CFG/"
 
-# Patch existing GameUserSettings.ini in-place (preserves user audio/subtitle/difficulty prefs),
-# or install our sanitized Steam Deck template if none exists yet.
+# Patch existing GameUserSettings.ini in-place (preserves user upscaling, resolution %, audio, subtitles, difficulty),
+# or install our clean Steam Deck v3.0 template (Version=5, UpscaleType=TAA) if none exists yet.
 GUS="$COMPAT_CFG/GameUserSettings.ini"
 if [ -f "$GUS" ]; then
   python3 - "$GUS" <<'PYEOF'
@@ -146,7 +158,6 @@ import re, sys
 path = sys.argv[1]
 txt = open(path, "r", encoding="utf-8", errors="ignore").read()
 updates = {
-    "sg.ResolutionQuality": "0",
     "sg.ViewDistanceQuality": "0",
     "sg.AntiAliasingQuality": "0",
     "sg.ShadowQuality": "0",
@@ -160,13 +171,7 @@ updates = {
     "sg.LandscapeQuality": "0",
     "bNaniteEnabled": "False",
     "bObjectHidingLiteMode": "True",
-    "bUserDynResEnabled": "False",
-    "bUseDynamicResolution": "False",
-    "ResolutionPercentage": "100.000000",
-    "MinResolutionPercentage": "100.000000",
     "TargetFrameRate": "45.000000",
-    "UpscaleType": "TAAU",
-    "UpscaleQuality": "UpsampleAA",
     "FrameGeneration": "Off",
     "bCanApplyFrameGeneration": "Off",
     "AMDAntiLag": "False",
@@ -183,46 +188,49 @@ for k, v in updates.items():
     pat = re.compile(rf"(?m)^{re.escape(k)}=.*$")
     if pat.search(txt):
         txt = pat.sub(f"{k}={v}", txt)
+# Fix legacy invalid enum value from older templates if present
+txt = re.sub(r"(?m)^UpscaleType=TAAU\s*$", "UpscaleType=TAA", txt)
 open(path, "w", encoding="utf-8").write(txt)
 PYEOF
-  echo "[OK] Patched existing GameUserSettings.ini in-place (kept your personal settings)"
+  echo "[OK] Patched existing GameUserSettings.ini in-place (upscaling & personal settings preserved)"
 else
   cp -f "$PAYLOAD_DIR/Layer1_Pak_And_Config/SavedConfig/Windows/GameUserSettings.ini" "$GUS"
-  echo "[OK] Installed clean Steam Deck GameUserSettings.ini template"
+  echo "[OK] Installed clean Steam Deck v3.0 GameUserSettings.ini template"
 fi
-echo "[OK] Installed Layer 1 (ZZZ_SteamDeck60_P.pak + Engine/DeviceProfiles/Scalability/GameUserSettings)"
+echo "[OK] Installed Layer 1 (ZZZ_SteamDeck60_P.pak + ZZZ_SteamDeckV3_Meshes_P.* + unlocked-upscaling configs)"
 
-# Install Layer 2: SWZC_DeckOptimizer v1.8 + stripped-hook UE4SS runtime
+# Install Layer 2: UE4SS-FREE native C++20 engine optimizer (version.dll ONLY)
 WIN64="$GAME_DIR/SWZeroCompany/Binaries/Win64"
 L2_WIN64="$PAYLOAD_DIR/Layer2_Runtime_Optimizer/GameDir/SWZeroCompany/Binaries/Win64"
-if [ -d "$L2_WIN64" ]; then
-  if [ -d "$WIN64/ue4ss" ]; then
-    chmod -R u+rwX "$WIN64/ue4ss" 2>/dev/null || true
+mkdir -p "$WIN64"
+cp -f "$L2_WIN64/version.dll" "$WIN64/version.dll"
+
+# Cleanly migrate existing v1.x/v2.0 users off SWZC_DeckOptimizer Lua (and remove UE4SS only if no other mods exist)
+if [ -d "$WIN64/ue4ss" ]; then
+  chmod -R u+rwX "$WIN64/ue4ss" 2>/dev/null || true
+  if [ -d "$WIN64/ue4ss/Mods/SWZC_DeckOptimizer" ]; then
+    rm -rf "$WIN64/ue4ss/Mods/SWZC_DeckOptimizer"
+    echo "[OK] Removed legacy SWZC_DeckOptimizer Lua mod (now replaced by native C++20 version.dll)"
   fi
-  chmod -R u+rwX "$L2_WIN64" 2>/dev/null || true
-  cp -rn "$L2_WIN64/." "$WIN64/" || true
-  # Always update core Layer 2 runtime files cleanly
-  cp -f "$L2_WIN64/dwmapi.dll" "$WIN64/dwmapi.dll"
-  mkdir -p "$WIN64/ue4ss/Mods" "$WIN64/ue4ss/UE4SS_Signatures"
-  cp -f "$L2_WIN64/ue4ss/UE4SS.dll" "$WIN64/ue4ss/UE4SS.dll"
-  cp -rf "$L2_WIN64/ue4ss/UE4SS_Signatures/." "$WIN64/ue4ss/UE4SS_Signatures/"
-  if [ -f "$WIN64/ue4ss/UE4SS-settings.ini" ] && [ ! -f "$WIN64/ue4ss/UE4SS-settings.ini.orig.bak" ]; then
-    cp "$WIN64/ue4ss/UE4SS-settings.ini" "$WIN64/ue4ss/UE4SS-settings.ini.orig.bak"
+  if [ -f "$WIN64/ue4ss/Mods/mods.txt" ]; then
+    sed -i 's/^SWZC_DeckOptimizer\s*:.*/SWZC_DeckOptimizer : 0/' "$WIN64/ue4ss/Mods/mods.txt" || true
   fi
-  cp -f "$L2_WIN64/ue4ss/UE4SS-settings.ini" "$WIN64/ue4ss/UE4SS-settings.ini"
-  cp -rf "$L2_WIN64/ue4ss/Mods/shared" "$WIN64/ue4ss/Mods/"
-  cp -rf "$L2_WIN64/ue4ss/Mods/SWZC_DeckOptimizer" "$WIN64/ue4ss/Mods/"
-  if [ ! -f "$WIN64/ue4ss/Mods/mods.txt" ]; then
-    cp -f "$L2_WIN64/ue4ss/Mods/mods.txt" "$WIN64/ue4ss/Mods/mods.txt"
+  if [ -f "$WIN64/ue4ss/UE4SS-settings.ini.orig.bak" ]; then
+    mv -f "$WIN64/ue4ss/UE4SS-settings.ini.orig.bak" "$WIN64/ue4ss/UE4SS-settings.ini"
+  fi
+  OTHER_MODS=0
+  if [ -d "$WIN64/ue4ss/Mods" ]; then
+    OTHER_MODS=$(find "$WIN64/ue4ss/Mods" -mindepth 1 -maxdepth 1 -type d ! -name shared | wc -l)
+  fi
+  if [ "$OTHER_MODS" -eq 0 ]; then
+    rm -f "$WIN64/dwmapi.dll"
+    rm -rf "$WIN64/ue4ss"
+    echo "[OK] Removed legacy UE4SS runtime (no other mods installed — saves CPU & cuts stutter!)"
   else
-    if grep -q '^SWZC_DeckOptimizer' "$WIN64/ue4ss/Mods/mods.txt"; then
-      sed -i 's/^SWZC_DeckOptimizer\s*:.*/SWZC_DeckOptimizer : 1/' "$WIN64/ue4ss/Mods/mods.txt"
-    else
-      printf '\nSWZC_DeckOptimizer : 1\n' >> "$WIN64/ue4ss/Mods/mods.txt"
-    fi
+    echo "[NOTE] Kept existing UE4SS runtime because other UE4SS mods are installed (SWZC_DeckOptimizer disabled)."
   fi
-  echo "[OK] Installed Layer 2 (SWZC_DeckOptimizer v1.8 + low-overhead UE4SS runtime)"
 fi
+echo "[OK] Installed Layer 2 (UE4SS-free native C++20 version.dll)"
 
 # Install & configure Layer 3 (Optional Vulkan Frame Gen): lsfg-vk 2.0.0
 # Installs cleanly into ~/.local (no sudo, survives SteamOS updates, Decky LSFG-VK compatible).
@@ -236,7 +244,6 @@ LSFG_SHA256="08bdbdf373a111022df87dac7aa87e3b564bb841f961552e3ca85fea12b5aa74"
 if [ "$NO_FRAMEGEN" = "1" ]; then
   echo ""
   echo "Skipping Vulkan Frame Generation (--no-framegen)."
-  # If a Zero Company lsfg-vk profile was previously installed, remove only that profile (keep other games intact)
   LSFG_CONF="$HOME/.config/lsfg-vk/conf.toml"
   if [ -f "$LSFG_CONF" ]; then
     python3 - "$LSFG_CONF" "$APPID" <<'PYEOF'
@@ -321,7 +328,6 @@ elif [ "$(uname -m)" = "x86_64" ]; then
       GOT_SHA="$(sha256sum "$LSFG_TMP/lsfg-vk-2.0.0.tar.xz" | awk '{print $1}')"
       if [ "$GOT_SHA" = "$LSFG_SHA256" ]; then
         mkdir -p "$HOME/.local"
-        # Remove legacy lsfg-vk v1 files if present so v2 loads cleanly
         rm -f "$HOME/.local/lib/liblsfg-vk.so" \
               "$HOME/.local/share/vulkan/implicit_layer.d/VkLayer_LS_frame_generation.json"
         tar -xJf "$LSFG_TMP/lsfg-vk-2.0.0.tar.xz" -C "$HOME/.local"
@@ -337,7 +343,6 @@ elif [ "$(uname -m)" = "x86_64" ]; then
   fi
 
   if [ "$LSFG_LAYER_OK" -eq 1 ]; then
-    # Auto-detect Steam's Lossless Scaling installation across SSD, microSD, and libraryfolders.vdf
     LS_INFO="$(python3 - <<'PYEOF'
 import os, re
 from pathlib import Path
@@ -414,7 +419,6 @@ PYEOF
       cp "$LSFG_CONF" "$LSFG_CONF.orig.bak"
     fi
 
-    # Merge/write lsfg-vk v2 conf.toml preserving any existing profiles (compatible with Decky LSFG-VK)
     python3 - "$LSFG_CONF" "$LSFG_DLL_PATH" "$APPID" <<'PYEOF'
 import json, os, sys
 from pathlib import Path
@@ -454,7 +458,6 @@ if conf_path.is_file() and tomllib is not None:
                 if isinstance(active_in, str):
                     active_in = [active_in]
                 active_in = [str(x) for x in active_in if str(x)]
-                # Replace any existing profile targeting APPID cleanly below
                 if appid in active_in and len(active_in) == 1:
                     continue
                 if name or active_in:
@@ -468,14 +471,12 @@ if conf_path.is_file() and tomllib is not None:
                         "preserve_swapchain_image_count": bool(p.get("preserve_swapchain_image_count", False)),
                     }
         else:
-            # Backup legacy v1 config before writing v2
             v1_bak = conf_path.with_suffix(".toml.v1.bak")
             if not v1_bak.exists():
                 v1_bak.write_text(raw_text, encoding="utf-8")
     except Exception:
         pass
 
-# Set dll path if detected (keep an already-valid user dll if present)
 if dll_path and (not global_cfg["dll"] or not Path(global_cfg["dll"]).is_file()):
     global_cfg["dll"] = dll_path
 
@@ -535,20 +536,21 @@ fi
 echo ""
 echo "=================================================================="
 if [ "$NO_FRAMEGEN" = "1" ]; then
-  echo "INSTALLATION COMPLETE! (v1.8 - Native 800p, No Frame Gen)"
+  echo "INSTALLATION COMPLETE! (v3.0 - UE4SS-Free Native C++20, Spatial ISM, Unlocked Upscaling, No Frame Gen)"
 else
-  echo "INSTALLATION COMPLETE! (v1.8 - Native 800p + Full-Rate VFX/Cinematics/Holograms + Stylized Lighting + lsfg-vk 2x)"
+  echo "INSTALLATION COMPLETE! (v3.0 - UE4SS-Free Native C++20 + Spatial ISM + V3 Meshes + Unlocked Upscaling + lsfg-vk 2x)"
 fi
 echo ""
 echo "FINAL STEP - In Steam -> Star Wars: Zero Company -> Properties ->"
 echo "General -> Launch Options, set:"
 echo ""
 if [ "$LSFG_STATUS" = "ok" ]; then
-  echo '  WINEDLLOVERRIDES="dwmapi=n,b" ENABLE_GAMESCOPE_WSI=0 DXVK_HDR=0 %command%'
+  echo '  WINEDLLOVERRIDES="version=n,b" RADV_PERFTEST=gpl ENABLE_GAMESCOPE_WSI=0 DXVK_HDR=0 %command%'
   echo ""
-  echo "  (ENABLE_GAMESCOPE_WSI=0 DXVK_HDR=0 ensures stutter-free lsfg-vk 2x"
-  echo "   frame generation in Steam Deck Gaming Mode!)"
-  echo "  (Set SteamOS Quick Access '...' Frame Limit to 90 FPS / Uncapped.)"
+  echo "  (UE4SS/dwmapi=n,b is no longer needed! version=n,b loads the native C++20"
+  echo "   engine optimizer; RADV_PERFTEST=gpl cuts shader stutter; ENABLE_GAMESCOPE_WSI=0"
+  echo "   DXVK_HDR=0 enables smooth lsfg-vk 2x.)"
+  echo "  (Upscaling FSR / XeSS / TSR / TAA is unlocked in the normal in-game Options menu!)"
   if [ "$LSFG_DLL_STATE" = "NEED_BETA" ]; then
     echo ""
     echo "ONE-TIME LOSSLESS SCALING STEP:"
@@ -563,9 +565,9 @@ if [ "$LSFG_STATUS" = "ok" ]; then
   echo ""
   echo "  Tip: Add DISABLE_LSFGVK=1 to Launch Options anytime to compare native vs 2x."
 else
-  echo '  WINEDLLOVERRIDES="dwmapi=n,b" %command%'
+  echo '  WINEDLLOVERRIDES="version=n,b" RADV_PERFTEST=gpl %command%'
   echo ""
-  echo "  (Native 1280x800, no frame gen. Recommended SteamOS Quick Access '...'"
-  echo "   Frame Limit: 30 FPS / 90 Hz or 40 FPS / 80 Hz for locked pacing.)"
+  echo "  (UE4SS/dwmapi=n,b is no longer needed! Native only, no frame gen.)"
+  echo "  (Upscaling FSR / XeSS / TSR / TAA is unlocked in the normal in-game Options menu!)"
 fi
 echo "=================================================================="

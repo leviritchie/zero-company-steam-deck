@@ -46,8 +46,14 @@ done
 
 COMPAT_CFG="$COMPAT_ROOT/pfx/drive_c/users/steamuser/AppData/Local/SWZeroCompany/Saved/Config/Windows"
 
-# 1. Remove Layer 1 Pak & legacy WindowsEngine.ini
+# 1. Remove Layer 1 Pak, decimated mesh IoStore archives (V3 & legacy V2) & legacy WindowsEngine.ini
 rm -f "$GAME_DIR/SWZeroCompany/Content/Paks/~mods/ZZZ_SteamDeck60_P.pak"
+rm -f "$GAME_DIR/SWZeroCompany/Content/Paks/~mods/ZZZ_SteamDeckV3_Meshes_P.utoc"
+rm -f "$GAME_DIR/SWZeroCompany/Content/Paks/~mods/ZZZ_SteamDeckV3_Meshes_P.ucas"
+rm -f "$GAME_DIR/SWZeroCompany/Content/Paks/~mods/ZZZ_SteamDeckV3_Meshes_P.pak"
+rm -f "$GAME_DIR/SWZeroCompany/Content/Paks/~mods/ZZZ_SteamDeckV2_Meshes_P.utoc"
+rm -f "$GAME_DIR/SWZeroCompany/Content/Paks/~mods/ZZZ_SteamDeckV2_Meshes_P.ucas"
+rm -f "$GAME_DIR/SWZeroCompany/Content/Paks/~mods/ZZZ_SteamDeckV2_Meshes_P.pak"
 rm -f "$GAME_DIR/SWZeroCompany/Config/Windows/WindowsEngine.ini"
 rm -f "$GAME_DIR/SWZeroCompany/Config/Windows/WindowsEngine.ini.old.bak"
 
@@ -62,8 +68,9 @@ for f in Engine.ini DeviceProfiles.ini Scalability.ini GameUserSettings.ini; do
   fi
 done
 
-# 3. Remove Layer 2 optimizer & UE4SS runtime
+# 3. Remove native version.dll and any legacy SWZC_DeckOptimizer / UE4SS runtime
 WIN64="$GAME_DIR/SWZeroCompany/Binaries/Win64"
+rm -f "$WIN64/version.dll" "$WIN64/SWZC_DeckNative.log"
 rm -rf "$WIN64/ue4ss/Mods/SWZC_DeckOptimizer"
 if [ -f "$WIN64/ue4ss/UE4SS-settings.ini.orig.bak" ]; then
   mv -f "$WIN64/ue4ss/UE4SS-settings.ini.orig.bak" "$WIN64/ue4ss/UE4SS-settings.ini"
@@ -153,4 +160,4 @@ fi
 
 echo ""
 echo "[OK] Uninstall complete!"
-echo "Remember to clear WINEDLLOVERRIDES / ENABLE_GAMESCOPE_WSI / DXVK_HDR from Steam -> Properties -> Launch Options."
+echo "Remember to clear WINEDLLOVERRIDES / RADV_PERFTEST / ENABLE_GAMESCOPE_WSI / DXVK_HDR from Steam -> Properties -> Launch Options."

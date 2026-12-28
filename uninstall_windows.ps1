@@ -5,11 +5,13 @@ param(
 $ErrorActionPreference = "Stop"
 $LocalCfg = Join-Path $env:LOCALAPPDATA "SWZeroCompany\Saved\Config\Windows"
 
-# 1. Remove Layer 1 Pak
-$pak = Join-Path $GameDir "SWZeroCompany\Content\Paks\~mods\ZZZ_SteamDeck60_P.pak"
-if (Test-Path $pak) {
-    Remove-Item $pak -Force
-    Write-Host "[OK] Removed $pak"
+# 1. Remove Layer 1 Pak & decimated mesh IoStore archives (V3 & legacy V2)
+foreach ($f in @("ZZZ_SteamDeck60_P.pak","ZZZ_SteamDeckV3_Meshes_P.utoc","ZZZ_SteamDeckV3_Meshes_P.ucas","ZZZ_SteamDeckV3_Meshes_P.pak","ZZZ_SteamDeckV2_Meshes_P.utoc","ZZZ_SteamDeckV2_Meshes_P.ucas","ZZZ_SteamDeckV2_Meshes_P.pak")) {
+    $pak = Join-Path $GameDir "SWZeroCompany\Content\Paks\~mods\$f"
+    if (Test-Path $pak) {
+        Remove-Item $pak -Force
+        Write-Host "[OK] Removed $pak"
+    }
 }
 
 # 2. Restore backed-up configs (or remove added config files that had no original)
@@ -25,8 +27,15 @@ foreach ($f in @("Engine.ini","DeviceProfiles.ini","Scalability.ini","GameUserSe
     }
 }
 
-# 3. Remove Layer 2 SWZC_DeckOptimizer mod and restore UE4SS-settings.ini
+# 3. Remove native version.dll, Layer 2 SWZC_DeckOptimizer mod and restore UE4SS-settings.ini
 $Win64 = Join-Path $GameDir "SWZeroCompany\Binaries\Win64"
+foreach ($nf in @("version.dll","SWZC_DeckNative.log")) {
+    $np = Join-Path $Win64 $nf
+    if (Test-Path $np) {
+        Remove-Item $np -Force
+        Write-Host "[OK] Removed $nf"
+    }
+}
 $ModDir = Join-Path $Win64 "ue4ss\Mods\SWZC_DeckOptimizer"
 if (Test-Path $ModDir) {
     Remove-Item $ModDir -Recurse -Force
