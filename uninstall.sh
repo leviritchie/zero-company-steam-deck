@@ -56,6 +56,7 @@ rm -f "$GAME_DIR/SWZeroCompany/Content/Paks/~mods/ZZZ_SteamDeckV2_Meshes_P.ucas"
 rm -f "$GAME_DIR/SWZeroCompany/Content/Paks/~mods/ZZZ_SteamDeckV2_Meshes_P.pak"
 rm -f "$GAME_DIR/SWZeroCompany/Config/Windows/WindowsEngine.ini"
 rm -f "$GAME_DIR/SWZeroCompany/Config/Windows/WindowsEngine.ini.old.bak"
+find "$GAME_DIR/Engine/Config" "$GAME_DIR/SWZeroCompany/Config" -maxdepth 3 -type f \( -iname "WindowsEngine.ini" -o -iname "WindowsEngine.ini.old.bak" \) -delete 2>/dev/null || true
 
 # 2. Restore backed-up configs
 for f in Engine.ini DeviceProfiles.ini Scalability.ini GameUserSettings.ini; do

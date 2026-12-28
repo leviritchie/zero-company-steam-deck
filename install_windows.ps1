@@ -27,7 +27,7 @@ $NeedDownload = -not (
     (Test-Path (Join-Path $PayloadDir "Layer2_Runtime_Optimizer\GameDir\SWZeroCompany\Binaries\Win64\version.dll"))
 )
 if ($NeedDownload) {
-    Write-Host "Downloading latest v3.0 release bundle from GitHub Releases..."
+    Write-Host "Downloading latest v3.2 release bundle from GitHub Releases..."
     $TempDir = Join-Path $env:TEMP ("swzc_deck60_" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
     $zipPath = Join-Path $TempDir "bundle.zip"
@@ -47,6 +47,17 @@ try {
         if ((Test-Path $dst) -and -not (Test-Path "$dst.orig.bak")) {
             Copy-Item $dst "$dst.orig.bak" -Force
             Write-Host "Backed up $f -> $f.orig.bak"
+        }
+    }
+
+    # Archive legacy WindowsEngine.ini in BOTH Engine\Config and SWZeroCompany\Config
+    foreach ($sub in @("Engine\Config","SWZeroCompany\Config")) {
+        $sd = Join-Path $GameDir $sub
+        if (Test-Path $sd) {
+            Get-ChildItem $sd -Recurse -File -Filter "WindowsEngine.ini" -ErrorAction SilentlyContinue | ForEach-Object {
+                Move-Item $_.FullName "$($_.FullName).old.bak" -Force
+                Write-Host "[OK] Archived legacy $($_.FullName)"
+            }
         }
     }
 
@@ -116,7 +127,7 @@ try {
         }
     }
     Write-Host "[OK] Installed Layer 2 (UE4SS-free native C++20 version.dll)"
-    Write-Host "Done! Upscaling (FSR/XeSS/TSR/TAA) is unlocked in the normal in-game Options menu."
+    Write-Host "Done! v3.2 installed. Tip: TAA at 67-75% is fastest on handheld RDNA 2 GPUs."
 } finally {
     if ($TempDir -and (Test-Path $TempDir)) { Remove-Item -Recurse -Force $TempDir }
 }

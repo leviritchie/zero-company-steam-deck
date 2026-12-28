@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Star Wars: Zero Company - Steam Deck Optimization Mod Installer (v3.1 — UE4SS-Free!)
+# Star Wars: Zero Company - Steam Deck Optimization Mod Installer (v3.2 — UE4SS-Free!)
 # Works standalone via:
 #   curl -fsSL https://raw.githubusercontent.com/leviritchie/zero-company-steam-deck/main/install.sh | bash
 # Without Vulkan Frame Generation (no Lossless Scaling required):
@@ -42,14 +42,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Locate complete v3.0 bundle (Layer 1 pak + V3 decimated meshes + native C++20 version.dll).
+# Locate complete v3.2 bundle (Layer 1 pak + V3 decimated meshes + native C++20 version.dll).
 # If running via curl|bash or from git clone without release binaries, download latest GitHub Release.
 PAYLOAD_DIR="$SCRIPT_DIR"
 if [ -z "$PAYLOAD_DIR" ] \
    || [ ! -f "$PAYLOAD_DIR/Layer1_Pak_And_Config/GameDir/SWZeroCompany/Content/Paks/~mods/ZZZ_SteamDeck60_P.pak" ] \
    || [ ! -f "$PAYLOAD_DIR/Layer1_Pak_And_Config/GameDir/SWZeroCompany/Content/Paks/~mods/ZZZ_SteamDeckV3_Meshes_P.utoc" ] \
    || [ ! -f "$PAYLOAD_DIR/Layer2_Runtime_Optimizer/GameDir/SWZeroCompany/Binaries/Win64/version.dll" ]; then
-  echo "Downloading latest Steam Deck v3.0 optimization bundle from GitHub Releases..."
+  echo "Downloading latest Steam Deck v3.2 optimization bundle from GitHub Releases..."
   TMP_DIR="$(mktemp -d)"
   curl -fsSL "$RELEASE_ZIP_URL" -o "$TMP_DIR/bundle.zip"
   unzip -qo "$TMP_DIR/bundle.zip" -d "$TMP_DIR/extracted"
@@ -117,12 +117,13 @@ mkdir -p "$COMPAT_CFG"
 echo "Game directory:   $GAME_DIR"
 echo "Proton config:    $COMPAT_CFG"
 
-# Clean up legacy WindowsEngine.ini overlay if present
-OLD_WIN_ENGINE="$GAME_DIR/SWZeroCompany/Config/Windows/WindowsEngine.ini"
-if [ -f "$OLD_WIN_ENGINE" ]; then
-  mv -f "$OLD_WIN_ENGINE" "$OLD_WIN_ENGINE.old.bak"
-  echo "[OK] Archived legacy WindowsEngine.ini -> WindowsEngine.ini.old.bak"
-fi
+# Clean up ANY legacy WindowsEngine.ini overlay case-insensitively (both Engine/Config and SWZeroCompany/Config!)
+# Stale Engine/Config/windows/WindowsEngine.ini locked r.ScreenPercentage=67 at SetBySystemSettingsIni, blocking Options-menu upscaling.
+while IFS= read -r stale_ini; do
+  [ -f "$stale_ini" ] || continue
+  mv -f "$stale_ini" "$stale_ini.old.bak"
+  echo "[OK] Archived legacy $(basename "$stale_ini") -> $stale_ini.old.bak"
+done < <(find "$GAME_DIR/Engine/Config" "$GAME_DIR/SWZeroCompany/Config" -maxdepth 3 -type f -iname "WindowsEngine.ini" 2>/dev/null)
 
 # Backup existing user configs (only once so original stock files are preserved)
 for f in Engine.ini DeviceProfiles.ini Scalability.ini GameUserSettings.ini; do
@@ -537,9 +538,9 @@ fi
 echo ""
 echo "=================================================================="
 if [ "$NO_FRAMEGEN" = "1" ]; then
-  echo "INSTALLATION COMPLETE! (v3.1 - UE4SS-Free Native C++20, Spatial ISM, Shadow Prune, Unlocked Upscaling, No Frame Gen)"
+  echo "INSTALLATION COMPLETE! (v3.2 - UE4SS-Free, Native Cooldowns, Idle-Unit Gate, RDNA2 TDP Tuned, No Frame Gen)"
 else
-  echo "INSTALLATION COMPLETE! (v3.1 - UE4SS-Free Native C++20 + Spatial ISM + Shadow Prune + V3 Meshes + lsfg-vk 2x)"
+  echo "INSTALLATION COMPLETE! (v3.2 - UE4SS-Free, Native Cooldowns, Idle-Unit Gate, RDNA2 TDP Tuned + lsfg-vk 2x)"
 fi
 echo ""
 echo "FINAL STEP - In Steam -> Star Wars: Zero Company -> Properties ->"
@@ -551,7 +552,8 @@ if [ "$LSFG_STATUS" = "ok" ]; then
   echo "  (UE4SS/dwmapi=n,b is no longer needed! version=n,b loads the native C++20"
   echo "   engine optimizer; RADV_PERFTEST=gpl cuts shader stutter; ENABLE_GAMESCOPE_WSI=0"
   echo "   DXVK_HDR=0 enables smooth lsfg-vk 2x.)"
-  echo "  (Upscaling FSR / XeSS / TSR / TAA is unlocked in the normal in-game Options menu!)"
+  echo "  (Upscaling is unlocked in Options! TIP: Use TAA at 67-75% instead of FSR —"
+  echo "   saves ~3.4 ms GPU + 13% CPU on Steam Deck RDNA 2!)"
   if [ "$LSFG_DLL_STATE" = "NEED_BETA" ]; then
     echo ""
     echo "ONE-TIME LOSSLESS SCALING STEP:"
@@ -569,6 +571,7 @@ else
   echo '  WINEDLLOVERRIDES="version=n,b" RADV_PERFTEST=gpl %command%'
   echo ""
   echo "  (UE4SS/dwmapi=n,b is no longer needed! Native only, no frame gen.)"
-  echo "  (Upscaling FSR / XeSS / TSR / TAA is unlocked in the normal in-game Options menu!)"
+  echo "  (Upscaling is unlocked in Options! TIP: Use TAA at 67-75% instead of FSR —"
+  echo "   saves ~3.4 ms GPU + 13% CPU on Steam Deck RDNA 2!)"
 fi
 echo "=================================================================="

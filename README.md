@@ -1,29 +1,38 @@
-# Star Wars: Zero Company — Steam Deck OLED Optimization Mod (v3.1)
+# Star Wars: Zero Company — Steam Deck OLED Optimization Mod (v3.2)
 
-Optimizes **Star Wars: Zero Company** (UE 5.6.1, Steam AppID `2075800`, Build `26445778`) with a **UE4SS-free, zero-dependency native C++20 engine overhaul (`version.dll`)** targeting **resolution-independent CPU, draw-call, and shadow-pass bottlenecks**, while preserving visual identity and **unlocking in-game upscaling options** (**FSR / XeSS / TSR / TAA**, quality preset, and resolution scale in the normal Options menu).
+Optimizes **Star Wars: Zero Company** (UE 5.6.1, Steam AppID `2075800`, Build `26445778`) with a **UE4SS-free, zero-dependency native C++20 engine overhaul (`version.dll`)** targeting **real Steam Deck OLED 15W TDP bottlenecks** — Zen 2 Game-thread overhead, RDNA 2 FSR compute tax, draw-call submission, and shadow casting — while preserving visual identity and **unlocking in-game upscaling options** (**FSR / XeSS / TSR / TAA**, quality preset, and resolution scale in the normal Options menu).
 
-> **Note:** `v3.1` completely replaces UE4SS (`dwmapi.dll`) and `SWZC_DeckOptimizer` Lua with a single native C++20 `version.dll`. Running `install.sh` upgrades cleanly in place and removes legacy `v1.x`/`v2.0` files automatically.
+> **Note:** `v3.2` completely replaces UE4SS (`dwmapi.dll`) and `SWZC_DeckOptimizer` Lua with a single native C++20 `version.dll`. Running `install.sh` upgrades cleanly in place and removes legacy `v1.x`/`v2.0` files automatically.
 
 ---
 
-## What's New in v3.1 (Resolution-Independent Overhaul)
+## What's New in v3.2 (Real Steam Deck OLED Hardware-Profiled Release)
 
-Real Steam Deck telemetry on `SK_Brentaal_010` showed that dropping FSR all the way to `33.3%` (`427×267`) barely moved FPS because the game was bound by **draw-call submission, shadow casting, and Blueprint/UMG CPU overhead** rather than pixel shaders. `v3.1` attacks all four directly:
+Live profiling directly on a **Steam Deck OLED (SteamOS 3.9.6, 15W TDP, Proton 11.0, `DISABLE_LSFGVK=1`)** uncovered two critical findings that `v3.2` directly targets:
 
-1. **Expanded Spatial ISM Batching (`48m` cells + `OverrideMaterials` + plain `StaticMeshActor` `Movable`):**
-   - Copies per-component `OverrideMaterials` (up to 8 slots, FNV-1a hashed) onto batched `UInstancedStaticMeshComponent`s and safely batches static plain `StaticMeshActor`s marked `Movable` (zero Blueprint/door/destructible risk).
-   - **`SK_Brentaal_010`:** `80 → 780` ISM draws saved (**~10× more!**), cutting total live `stat unit` draws **`3,498 → 2,063` (`-41.0%`)** and prims **`1,516.7K → 696.8K` (`-54.1%`)**!
-   - **`SK_Serolonis_010`:** `955 → 1,602` ISM draws saved (**+67.7%!**), total live draws **`4,752 → 4,181`**.
-   - Automatically skips `HUB_Root` (already capped at 120 Hz, `746` draws).
-2. **Two-Tier Visual-Identity-Preserving Small-Prop Shadow Pruning:**
-   - Strips `CastShadow` on small environment clutter (`Bounds.SphereRadius < 220 cm`) **before** ISM bucketing so clutter batches into `castShadow=0` buckets (`129` Brentaal, `229` Serolonis, `1,998` HUB).
-   - Strictly **preserves crisp grounded shadows** on ALL characters, droids, weapons, cover, doors, vehicles, buildings, walls, pillars, roofs, and crates.
-3. **Native `ProcessLocalScriptFunction` Blueprint/UMG Tick Governor + Parallel Anim:**
-   - Throttles hot Blueprint/UMG functions (`SM_UnitReaction`, `SM_UnitStance`, `WBP_UnitFlag_v2`, `WBP_UnitNotifications`, `WBP_HazardFlag`, `WBP_RadialPanel`, decal update ticks) in pure C++ (`531K+` BP calls skipped alongside `2.89M+` component/actor ticks!).
-   - Enables `a.ParallelAnim*`, `a.URO.ForceAnimRate=2`, `a.URO.ForceInterpolation=1`, `r.TranslucentLightingVolume=0`, and tighter CSM caching (`512`, `0.45`, `0.045`).
-4. **In-DLL Real-Time Telemetry + `MinResolutionPercentage` Cleanup:**
-   - Logs measured `fps`, `avgMs`, `p99Ms`, and `bpSkip` every 15 seconds to `SWZC_DeckNative.log` so you can measure exact Steam Deck impact cleanly.
-   - Resets legacy `MinResolutionPercentage=100` to `50` in `GameUserSettings.ini` while keeping your chosen `UpscaleType`, `UpscaleQuality`, and `ResolutionPercentage`.
+- **AMD FSR compute tax on RDNA 2:** `amd_fidelityfx_upscaler_dx12.dll` costs **`~3.4 ms` GPU + `~13%` CPU** and pins GPU SCLK to `1528 MHz`, starving Zen 2 down to `1995 MHz`. Switching to **`TAA` (`r.TemporalAA.Upsampling=1`)** lifted locked-camera FPS from **`46.1 → 54.6 FPS`** at `100%` (`1280×800`) and **`55.0 → 66.2 FPS`** at `67%` (`858×536`), letting Zen 2 boost to `3340 MHz` while keeping GPU at `1052 MHz`.
+- **Recommended in-game setting on Steam Deck OLED:** **TAA** at **`67–75%`** resolution scale (all upscalers — FSR / XeSS / TSR / TAA — remain fully unlocked in the Options menu).
+
+### `v3.2` Upgrades
+1. **Native `FTickTaskManager` Cooldowns (`version.dll`):**
+   - Applies tick intervals natively via `UActorComponent::SetComponentTickIntervalAndCooldown` and `SetComponentTickEnabled` (`natCd=3,294`), eliminating TaskGraph and SRWLOCK churn on skipped frames.
+2. **Dynamic Idle-Unit `CharacterMovementComponent` Gating (`version.dll`):**
+   - Throttles stationary units (`Velocity == 0 && Acceleration == 0`) to `10 Hz` with `dt` accumulation and flushes immediately when movement begins (kill-switch: `SWZC_NO_IDLEMOVE=1`).
+3. **Steam-Deck-Calibrated Tick & Blueprint Intervals:**
+   - Tuned intervals for `C_CameraComposerCoordinator`, `BP_ObjectHidingComponent`, `ABrunoWorldSpaceCursor`, `Char_Enemy_`, `WBP_UnitFlag_v2`, `WBP_OverallUILayout`, `BR_PreAnimUpdate`, and `BP_TacticalRegionBox`.
+4. **Proven RDNA 2 / 15W TDP GPU Tuning (Visual Identity Preserved):**
+   - `r.Shadow.CachedShadowsCastFromMovablePrimitives=0` (cuts shadowed primitives by ~41% while preserving grounded character, cover, and building shadows).
+   - `r.AmbientOcclusionMaxQuality=25` + `r.AmbientOcclusion.Denoiser=0`, `r.Bloom.ScreenPercentage=25`, `r.ViewDistanceScale=0.55`, `r.SkeletalMeshLODBias=1` + `r.SkeletalMeshLODRadiusScale=0.45`, `a.URO.ForceAnimRate=3`.
+   - Fast `TAAU` defaults (`r.TemporalAA.Upsampling=1`, `r.TemporalAA.R11G11B10History=1`, `r.TemporalAA.Quality=1`).
+5. **Stale `WindowsEngine.ini` Cleanup in Installers:**
+   - Case-insensitively archives/removes stale `WindowsEngine.ini` files under **both** `Engine/Config` and `SWZeroCompany/Config`, which previously locked `r.ScreenPercentage` at `SetBySystemSettingsIni` and silently blocked Options-menu upscaling toggles.
+
+### Core Architecture (from `v3.0` / `v3.1`)
+- **UE4SS-free native C++20 `version.dll`:** Zero Lua/UE4SS overhead, no `dwmapi=n,b` needed.
+- **Expanded spatial ISM batching (`48m` cells + `OverrideMaterials` + plain `StaticMeshActor` `Movable`):** Saves `780` draws on `SK_Brentaal_010` and `1,602` draws on `SK_Serolonis_010` (automatically skips `HUB_Root`).
+- **2,274 offline decimated meshes (`ZZZ_SteamDeckV3_Meshes_P.{pak,utoc,ucas}`):** Source triangles cut `7.10M → 1.65M` (`-76.8%`).
+- **Two-tier small-prop shadow pruning:** Strips `CastShadow` on small clutter (`Bounds.SphereRadius < 220 cm`) while preserving grounded shadows on all characters, droids, weapons, cover, doors, vehicles, buildings, and crates.
+- **Native `ProcessLocalScriptFunction` Blueprint/UMG governor + in-DLL telemetry:** Logs `fps`, `avgMs`, `p99Ms`, `natCd`, and `bpSkip` every 15 seconds to `SWZC_DeckNative.log`.
 
 ---
 
@@ -42,7 +51,7 @@ Real Steam Deck telemetry on `SK_Brentaal_010` showed that dropping FSR all the 
   ```text
   WINEDLLOVERRIDES="version=n,b" RADV_PERFTEST=gpl ENABLE_GAMESCOPE_WSI=0 DXVK_HDR=0 %command%
   ```
-  *(Note: `dwmapi=n,b` from v1.x/v2.0 is no longer needed! Prepend or insert `DISABLE_LSFGVK=1` before `%command%` anytime to toggle frame gen off.)*
+  *(Note: `dwmapi=n,b` from v1.x/v2.0 is no longer needed! Insert `DISABLE_LSFGVK=1` in ALL CAPS anywhere before `%command%` to toggle frame gen off.)*
 - **SteamOS Quick Access (`...`):** **Frame Limit** → **90 FPS / Disable**, **TDP Limit** Off, **Scaling Filter** `Linear`.
 
 ### Option B — No Frame Gen (No Lossless Scaling Required)
@@ -81,34 +90,48 @@ powershell -ExecutionPolicy Bypass -File .\uninstall_windows.ps1 -GameDir "<path
 
 ---
 
-## Verified Head-to-Head Benchmarks: v3.0 vs v3.1 (100% Native `1280×800`, `4c/8t` Pinned)
+## 1. Real Steam Deck OLED Hardware Telemetry (`v3.1` Baseline Profiling)
 
-Measured on **i5-11600K pinned to `4c/8t`** + **RTX 5070 Ti** at `1280×800` windowed (these measure **CPU / draw-call / relative deltas** — NOT literal Steam Deck FPS):
+Measured directly on **Steam Deck OLED (Galileo, SteamOS 3.9.6, 15W TDP, Proton 11.0, `DISABLE_LSFGVK=1`)** on `SK_Brentaal_010_Root` with no frame gen — this profiling motivated `v3.2`:
 
-| Scene / Metric (`100%` Native `1280×800`) | v3.0 | v3.1 | Delta |
-|---|---:|---:|---:|
-| **`SK_Brentaal_010` — Still FPS (4c/8t)** | 102.7 | **110.3** | **+7.4%** |
-| **`SK_Brentaal_010` — CPU / GPU (`PresentMon`)** | 9.31 / 4.21 ms | **8.43 / 3.23 ms** | **-9.5% / -23.3%** |
-| **`SK_Brentaal_010` — `stat unit` Draws / Prims** | 3,498 / 1,516.7K | **2,063 / 696.8K** | **-41.0% / -54.1%** |
-| **`SK_Brentaal_010` — `stat unit` Game / Draw / RHIT** | 9.19 / 4.78 / 4.09 ms | **8.25 / 4.02 / 3.07 ms** | **-10.2% / -15.9% / -24.9%** |
-| **`SK_Brentaal_010` — ISM Draws Saved** | 80 | **780** | **9.8×** |
-| **`SK_Serolonis_010` — Still / Pan FPS (4c/8t)** | 103.5 / 95.9 | **107.5 / 104.3** | **+3.9% / +8.8%** |
-| **`SK_Serolonis_010` — Pan `1%` / `0.1%` Low / Max** | 53.7 / 46.3 / 21.60 ms | **67.3 / 54.6 / 18.32 ms** | **+25.3% / +17.9% / -15.2%** |
-| **`SK_Serolonis_010` — GPU (`PresentMon`)** | 3.59 ms | **3.01 ms** | **-16.2%** |
-| **`SK_Serolonis_010` — `stat unit` Draws / Prims** | 4,752 / 1,462.6K | **4,181 / 1,296.2K** | **-12.0% / -11.4%** |
-| **`SK_Serolonis_010` — ISM Draws Saved** | 955 | **1,602** | **+67.7%** |
-| **`HUB_Root` — Still FPS (4c/8t, 120 Hz cap)** | 120.2 | **120.3** | — |
-| **`HUB_Root` — `stat unit` Draws / Prims / RHIT** | 807 / 500.9K / 2.95 ms | **746 / 488.8K / 2.68 ms** | **-7.6% / -2.4% / -9.2%** |
-| **`HUB_Root` — Small-Prop Shadows Pruned** | 0 | **1,998** | — |
+| Setting (`SK_Brentaal_010_Root`) | Render Res | Camera | 15s FPS | avgMs | p99Ms | `stat unit` Game / GPU | GPU Busy / SCLK | CPU % / MHz |
+|---|---|---|---:|---:|---:|---|---|---|
+| `100%` + FSR ON | `1280×800` | Full tactical | 45.4 | 22.03 | 31.60 | 17.97 / 20.98 ms | 99.4% @ 1392 MHz | 75.7% @ 2619 MHz |
+| `67%` + FSR ON | `858×536` | Full tactical | 55.0 | 18.18 | 23.18 | 18.60 / 17.43 ms | 92.8% @ 1138 MHz | 78.2% @ 3120 MHz |
+| `100%` + FSR ON | `1280×800` | Locked cam | 46.1 | 21.71 | 31.67 | 17.71 / 22.61 ms | 96.4% @ 1528 MHz | 65.3% @ 1995 MHz |
+| `100%` + **TAA** (FSR OFF) | `1280×800` | Locked cam | **54.6** | **18.32** | **24.01** | 16.51 / 19.47 ms | 95.1% @ 1448 MHz | 65.9% @ 2376 MHz |
+| `67%` + **TAA** (FSR OFF) | `858×536` | Locked cam | **66.2** | **15.11** | **19.39** | 15.49 / 14.26 ms | 92.7% @ 1052 MHz | 65.4% @ 3340 MHz |
+| `50%` + **TAA** (FSR OFF) | `640×400` | Locked cam | **67.6** | **14.79** | **18.39** | 16.19 / 12.50 ms | 71.6% @ 943 MHz | 65.3% @ 3494 MHz |
+
+*Real Steam Deck OLED `v3.2` full-tactical-view re-profiling is next.*
 
 ---
 
-## Verifying v3.1 Loaded
+## 2. Local Desktop Regression & Directional CPU-Delta Check (`v3.1` vs `v3.2`)
+
+Measured on **i5-11600K pinned to `4c/8t`** + **RTX 5070 Ti** at `100%` native `1280×800` + TAA. These numbers validate **crash safety, hook offsets, visual integrity, and directional Game-thread CPU deltas — NOT literal Steam Deck FPS**:
+
+| Scene / Metric (`100%` Native `1280×800`) | v3.1 | v3.2 | Delta |
+|---|---:|---:|---:|
+| **`SK_Brentaal_010` — Pan FPS (4c/8t)** | 93.9 | **108.0** | **+15.0%** |
+| **`SK_Brentaal_010` — Pan `1%` / `0.1%` Low / Max** | 57.6 / 47.0 / 21.28 ms | **72.5 / 60.3 / 16.60 ms** | **+25.9% / +28.3% / -22.0%** |
+| **`SK_Brentaal_010` — Pan CPU (`PresentMon`)** | 10.21 ms | **8.79 ms** | **-13.9%** |
+| **`SK_Brentaal_010` — Still `stat unit` Draws / Prims** | 2,063 / 696.8K | **1,737 / 388.9K** | **-15.8% / -44.2%** |
+| **`SK_Brentaal_010` — Still `stat unit` Game** | 8.25 ms | **7.51 ms** | **-9.0%** |
+| **`SK_Serolonis_010` — Pan FPS (4c/8t)** | 104.3 | **119.2** | **+14.3%** |
+| **`SK_Serolonis_010` — Pan `1%` / `0.1%` Low / Max** | 67.3 / 54.6 / 18.32 ms | **80.5 / 69.4 / 14.41 ms** | **+19.6% / +27.1% / -21.3%** |
+| **`SK_Serolonis_010` — Pan CPU (`PresentMon`)** | 9.16 ms | **7.76 ms** | **-15.3%** |
+| **`HUB_Root` — Still `stat unit` Draws / Prims** | 746 / 488.8K | **668 / 354.3K** | **-10.5% / -27.5%** |
+
+---
+
+## Verifying v3.2 Loaded
 
 Check `<game dir>/SWZeroCompany/Binaries/Win64/SWZC_DeckNative.log`:
 ```text
-[SWZC_DeckNative v3.1] UE4SS-FREE engine optimizer loaded (...)
+[SWZC_DeckNative v3.2] UE4SS-FREE engine optimizer loaded (... noIdleMove=0)
 [HOOKS] TickGov(Comp=1 Actor=1) BpGov=1(ue4ss=0) WorldTick=1
+[PROPS] ... cmcVel=208 cmcAcc=808
 [OPT Pass1 MISSION] ... smShPrune=128 ... ism=871 comps->91 buckets (-780 draws!)
-[STATS] fps=... avgMs=... p99Ms=... ticksSkipped=... bpSkip=...
+[STATS] fps=... avgMs=... p99Ms=... ticksSkipped=... natCd=3294 bpSkip=...
 ```
