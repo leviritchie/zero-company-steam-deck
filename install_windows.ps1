@@ -74,6 +74,7 @@ try {
     } else {
         $txt = Get-Content $gusDst -Raw
         $txt = [regex]::Replace($txt, '(?m)^UpscaleType=TAAU\s*$', 'UpscaleType=TAA')
+        $txt = [regex]::Replace($txt, '(?m)^MinResolutionPercentage=100(\.0+)?\s*$', 'MinResolutionPercentage=50.000000')
         Set-Content -Path $gusDst -Value $txt -NoNewline
         Write-Host "[OK] Preserved existing GameUserSettings.ini (upscaling & personal settings kept)"
     }

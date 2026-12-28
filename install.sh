@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Star Wars: Zero Company - Steam Deck Optimization Mod Installer (v3.0 — UE4SS-Free!)
+# Star Wars: Zero Company - Steam Deck Optimization Mod Installer (v3.1 — UE4SS-Free!)
 # Works standalone via:
 #   curl -fsSL https://raw.githubusercontent.com/leviritchie/zero-company-steam-deck/main/install.sh | bash
 # Without Vulkan Frame Generation (no Lossless Scaling required):
@@ -188,8 +188,9 @@ for k, v in updates.items():
     pat = re.compile(rf"(?m)^{re.escape(k)}=.*$")
     if pat.search(txt):
         txt = pat.sub(f"{k}={v}", txt)
-# Fix legacy invalid enum value from older templates if present
+# Fix legacy invalid enum value and clamped MinResolutionPercentage=100 from older templates
 txt = re.sub(r"(?m)^UpscaleType=TAAU\s*$", "UpscaleType=TAA", txt)
+txt = re.sub(r"(?m)^MinResolutionPercentage=100(\.0+)?\s*$", "MinResolutionPercentage=50.000000", txt)
 open(path, "w", encoding="utf-8").write(txt)
 PYEOF
   echo "[OK] Patched existing GameUserSettings.ini in-place (upscaling & personal settings preserved)"
@@ -536,9 +537,9 @@ fi
 echo ""
 echo "=================================================================="
 if [ "$NO_FRAMEGEN" = "1" ]; then
-  echo "INSTALLATION COMPLETE! (v3.0 - UE4SS-Free Native C++20, Spatial ISM, Unlocked Upscaling, No Frame Gen)"
+  echo "INSTALLATION COMPLETE! (v3.1 - UE4SS-Free Native C++20, Spatial ISM, Shadow Prune, Unlocked Upscaling, No Frame Gen)"
 else
-  echo "INSTALLATION COMPLETE! (v3.0 - UE4SS-Free Native C++20 + Spatial ISM + V3 Meshes + Unlocked Upscaling + lsfg-vk 2x)"
+  echo "INSTALLATION COMPLETE! (v3.1 - UE4SS-Free Native C++20 + Spatial ISM + Shadow Prune + V3 Meshes + lsfg-vk 2x)"
 fi
 echo ""
 echo "FINAL STEP - In Steam -> Star Wars: Zero Company -> Properties ->"
