@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Star Wars: Zero Company - Steam Deck Optimization Mod Installer (v3.2 — UE4SS-Free!)
+# Star Wars: Zero Company - Steam Deck Optimization Mod Installer (v3.3 — UE4SS-Free!)
 # Works standalone via:
 #   curl -fsSL https://raw.githubusercontent.com/leviritchie/zero-company-steam-deck/main/install.sh | bash
-# Without Vulkan Frame Generation (no Lossless Scaling required):
+# Force free MAKO FG 2x (no Lossless Scaling required):
+#   curl -fsSL https://raw.githubusercontent.com/leviritchie/zero-company-steam-deck/main/install_mako.sh | bash
+#   (or: curl -fsSL https://raw.githubusercontent.com/leviritchie/zero-company-steam-deck/main/install.sh | bash -s -- --mako)
+# Without Vulkan Frame Generation (native/upscaled only):
 #   curl -fsSL https://raw.githubusercontent.com/leviritchie/zero-company-steam-deck/main/install_no_framegen.sh | bash
 #   (or: curl -fsSL https://raw.githubusercontent.com/leviritchie/zero-company-steam-deck/main/install.sh | bash -s -- --no-framegen)
 # Or from a local clone / extracted release folder:
-#   ./install.sh [--no-framegen] ["/optional/path/to/Star Wars Zero Company"]
+#   ./install.sh [--mako|--lsfg-vk|--no-framegen] ["/optional/path/to/Star Wars Zero Company"]
 set -euo pipefail
 
 APPID="2075800"
@@ -14,11 +17,21 @@ REPO="leviritchie/zero-company-steam-deck"
 RELEASE_ZIP_URL="https://github.com/${REPO}/releases/latest/download/SWZeroCompany_SteamDeck60.zip"
 
 NO_FRAMEGEN="${NO_FRAMEGEN:-0}"
+FG_MODE="${FG_MODE:-auto}"
 GAME_DIR=""
 for arg in "$@"; do
   case "$arg" in
     --no-framegen|--no-fg)
       NO_FRAMEGEN="1"
+      FG_MODE="none"
+      ;;
+    --mako)
+      NO_FRAMEGEN="0"
+      FG_MODE="mako"
+      ;;
+    --lsfg-vk|--lsfg)
+      NO_FRAMEGEN="0"
+      FG_MODE="lsfg-vk"
       ;;
     *)
       if [ -z "$GAME_DIR" ]; then
@@ -27,6 +40,9 @@ for arg in "$@"; do
       ;;
   esac
 done
+if [ "$NO_FRAMEGEN" = "1" ]; then
+  FG_MODE="none"
+fi
 
 SCRIPT_DIR=""
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
@@ -42,14 +58,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Locate complete v3.2 bundle (Layer 1 pak + V3 decimated meshes + native C++20 version.dll).
+# Locate complete v3.3 bundle (Layer 1 pak + V3 decimated meshes + native C++20 version.dll).
 # If running via curl|bash or from git clone without release binaries, download latest GitHub Release.
 PAYLOAD_DIR="$SCRIPT_DIR"
 if [ -z "$PAYLOAD_DIR" ] \
    || [ ! -f "$PAYLOAD_DIR/Layer1_Pak_And_Config/GameDir/SWZeroCompany/Content/Paks/~mods/ZZZ_SteamDeck60_P.pak" ] \
    || [ ! -f "$PAYLOAD_DIR/Layer1_Pak_And_Config/GameDir/SWZeroCompany/Content/Paks/~mods/ZZZ_SteamDeckV3_Meshes_P.utoc" ] \
    || [ ! -f "$PAYLOAD_DIR/Layer2_Runtime_Optimizer/GameDir/SWZeroCompany/Binaries/Win64/version.dll" ]; then
-  echo "Downloading latest Steam Deck v3.2 optimization bundle from GitHub Releases..."
+  echo "Downloading latest Steam Deck v3.3 optimization bundle from GitHub Releases..."
   TMP_DIR="$(mktemp -d)"
   curl -fsSL "$RELEASE_ZIP_URL" -o "$TMP_DIR/bundle.zip"
   unzip -qo "$TMP_DIR/bundle.zip" -d "$TMP_DIR/extracted"
@@ -159,23 +175,23 @@ import re, sys
 path = sys.argv[1]
 txt = open(path, "r", encoding="utf-8", errors="ignore").read()
 updates = {
-    "sg.ViewDistanceQuality": "0",
-    "sg.AntiAliasingQuality": "0",
-    "sg.ShadowQuality": "0",
-    "sg.GlobalIlluminationQuality": "0",
-    "sg.ReflectionQuality": "0",
-    "sg.PostProcessQuality": "0",
-    "sg.TextureQuality": "0",
-    "sg.EffectsQuality": "0",
-    "sg.FoliageQuality": "0",
-    "sg.ShadingQuality": "0",
-    "sg.LandscapeQuality": "0",
+    "sg.ViewDistanceQuality": "1",
+    "sg.AntiAliasingQuality": "1",
+    "sg.ShadowQuality": "1",
+    "sg.GlobalIlluminationQuality": "1",
+    "sg.ReflectionQuality": "1",
+    "sg.PostProcessQuality": "1",
+    "sg.TextureQuality": "1",
+    "sg.EffectsQuality": "1",
+    "sg.FoliageQuality": "1",
+    "sg.ShadingQuality": "1",
+    "sg.LandscapeQuality": "1",
     "bNaniteEnabled": "False",
     "bObjectHidingLiteMode": "True",
+    "bUserDynResEnabled": "False",
+    "bUseDynamicResolution": "False",
     "TargetFrameRate": "45.000000",
-    "FrameGeneration": "Off",
-    "bCanApplyFrameGeneration": "Off",
-    "AMDAntiLag": "False",
+    "bCanApplyFrameGeneration": "True",
     "VSyncRate": "Off",
     "bUseVSync": "False",
     "NvidiaReflex": "Off",
@@ -234,16 +250,177 @@ if [ -d "$WIN64/ue4ss" ]; then
 fi
 echo "[OK] Installed Layer 2 (UE4SS-free native C++20 version.dll)"
 
-# Install & configure Layer 3 (Optional Vulkan Frame Gen): lsfg-vk 2.0.0
-# Installs cleanly into ~/.local (no sudo, survives SteamOS updates, Decky LSFG-VK compatible).
-# Requires user's own Steam copy of Lossless Scaling switched to the "lsfg-vk" beta branch.
+# Install & configure Layer 3 (Optional 2x Vulkan Frame Gen):
+#   - Auto mode (default): uses lsfg-vk 2.0.0 if Lossless Scaling's lsfg-vk.dll is found;
+#     otherwise automatically installs FREE MAKO Renderer v5.9.0 (MAKO FG V1.34)!
+#   - --mako: always installs/configures FREE MAKO Renderer v5.9.0
+#   - --lsfg-vk: always configures lsfg-vk 2.0.0 (requires Lossless Scaling 'lsfg-vk' beta)
+#   - --no-framegen: skips Frame Gen and removes Zero Company profiles from both configs
 LSFG_STATUS="skipped"
+MAKO_STATUS="skipped"
 LSFG_DLL_STATE="missing"
 LSFG_DLL_PATH=""
 LSFG_URL="https://builds.lsfg-vk.dev/lsfg-vk-2.0.0.tar.xz"
 LSFG_SHA256="08bdbdf373a111022df87dac7aa87e3b564bb841f961552e3ca85fea12b5aa74"
+MAKO_URL="https://github.com/eugeniosegala/MAKO/releases/download/render-v5.9.0/MAKO-Renderer-v5.9.0-linux.tar.xz"
+MAKO_SHA256="35ed0762b3381ec438ef5e6e1366f27e6706028eb7c50e30e6537c177a470dc3"
 
-if [ "$NO_FRAMEGEN" = "1" ]; then
+detect_lossless_scaling() {
+  python3 - <<'PYEOF'
+import re
+from pathlib import Path
+
+home = Path.home()
+roots = []
+seen = set()
+
+def add_root(p):
+    p = Path(p)
+    if not p.exists():
+        return
+    try:
+        key = str(p.resolve())
+    except OSError:
+        key = str(p)
+    if key not in seen:
+        seen.add(key)
+        roots.append(p)
+
+for c in (
+    home / ".local/share/Steam",
+    home / ".steam/steam",
+    home / ".steam/root",
+    home / ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+):
+    add_root(c)
+    for vf in (c / "steamapps/libraryfolders.vdf", c / "config/libraryfolders.vdf"):
+        try:
+            txt = vf.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for m in re.findall(r'(?m)^\s*"path"\s+"((?:\\.|[^"])*)"', txt):
+            add_root(m.replace(r'\"', '"').replace(r'\\', '\\'))
+
+for base in ("/run/media/mmcblk0p1", "/run/media/deck", "/run/media"):
+    bp = Path(base)
+    if bp.is_dir():
+        if (bp / "steamapps").is_dir():
+            add_root(bp)
+        else:
+            try:
+                for child in bp.iterdir():
+                    if child.is_dir() and (child / "steamapps").is_dir():
+                        add_root(child)
+            except OSError:
+                pass
+
+ls_dir = None
+dll_ready = None
+for r in roots:
+    cand = r / "steamapps/common/Lossless Scaling"
+    if cand.is_dir():
+        if ls_dir is None:
+            ls_dir = cand
+        if (cand / "lsfg-vk.dll").is_file():
+            dll_ready = cand / "lsfg-vk.dll"
+            break
+
+if dll_ready is not None:
+    print(f"READY|{dll_ready}")
+elif ls_dir is not None:
+    print(f"NEED_BETA|{ls_dir / 'lsfg-vk.dll'}")
+else:
+    print("MISSING|")
+PYEOF
+}
+
+remove_mako_profile() {
+  local mako_conf="$HOME/.config/mako-render/conf.toml"
+  [ -f "$mako_conf" ] || return 0
+  python3 - "$mako_conf" <<'PYEOF'
+import json, sys
+from pathlib import Path
+
+conf_path = Path(sys.argv[1])
+try:
+    import tomllib
+except ImportError:
+    sys.exit(0)
+
+def toml_key(k):
+    if k and all(c.isalnum() or c in "_-" for c in k):
+        return k
+    return json.dumps(k, ensure_ascii=False)
+
+def toml_val(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, float):
+        return repr(v)
+    if isinstance(v, str):
+        return json.dumps(v, ensure_ascii=False).replace("\x7f", "\\u007f")
+    if isinstance(v, list):
+        return "[ " + ", ".join(toml_val(x) for x in v) + " ]"
+    raise TypeError(type(v))
+
+def emit_table(lines, tbl, prefix=""):
+    subtables = []
+    for k, v in tbl.items():
+        if isinstance(v, dict):
+            subtables.append((k, v))
+        else:
+            lines.append(f"{toml_key(k)} = {toml_val(v)}")
+    for k, v in subtables:
+        header = f"{prefix}.{toml_key(k)}" if prefix else toml_key(k)
+        lines.extend(["", f"[{header}]"])
+        emit_table(lines, v, header)
+
+try:
+    parsed = tomllib.loads(conf_path.read_text(encoding="utf-8", errors="ignore"))
+except Exception:
+    sys.exit(0)
+
+if parsed.get("version") != 2:
+    sys.exit(0)
+
+profiles = parsed.get("profile", [])
+kept = []
+removed = False
+for p in profiles:
+    name = str(p.get("name", ""))
+    ai = p.get("active_in", [])
+    if isinstance(ai, str):
+        ai = [ai]
+    ai_low = [str(x).lower() for x in ai]
+    if name == "Star Wars: Zero Company" or ai_low == ["swzerocompany.exe"]:
+        removed = True
+        continue
+    kept.append(p)
+
+if not removed:
+    sys.exit(0)
+
+lines = ["version = 2"]
+for k, v in parsed.items():
+    if k in ("version", "profile"):
+        continue
+    if isinstance(v, dict):
+        lines.extend(["", f"[{toml_key(k)}]"])
+        emit_table(lines, v, toml_key(k))
+    else:
+        lines.append(f"{toml_key(k)} = {toml_val(v)}")
+for p in kept:
+    lines.extend(["", "[[profile]]"])
+    emit_table(lines, p, "profile")
+
+conf_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+print("[OK] Removed Star Wars: Zero Company profile from ~/.config/mako-render/conf.toml")
+PYEOF
+}
+
+if [ "$FG_MODE" = "none" ]; then
   echo ""
   echo "Skipping Vulkan Frame Generation (--no-framegen)."
   LSFG_CONF="$HOME/.config/lsfg-vk/conf.toml"
@@ -314,114 +491,210 @@ conf_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 print("[OK] Removed previous Star Wars: Zero Company profile from ~/.config/lsfg-vk/conf.toml")
 PYEOF
   fi
+  remove_mako_profile
 elif [ "$(uname -m)" = "x86_64" ]; then
-  echo ""
-  echo "Configuring Vulkan Frame Generation (lsfg-vk 2.0.0 for Steam Deck OLED 90 Hz)..."
-  LSFG_LAYER_OK=0
-  if [ -f "$HOME/.local/lib/liblsfg-vk-layer.so" ] \
-     && [ -f "$HOME/.local/share/vulkan/implicit_layer.d/VkLayer_LSFGVK_frame_generation.json" ] \
-     && [ -x "$HOME/.local/bin/lsfg-vk-cli" ]; then
-    echo "[OK] lsfg-vk 2.0.0 Vulkan layer already installed in ~/.local (keeping existing install)."
-    LSFG_LAYER_OK=1
-  else
-    LSFG_TMP="${TMP_DIR:-$(mktemp -d)}"
-    [ -z "$TMP_DIR" ] && TMP_DIR="$LSFG_TMP"
-    if curl -fsSL "$LSFG_URL" -o "$LSFG_TMP/lsfg-vk-2.0.0.tar.xz"; then
-      GOT_SHA="$(sha256sum "$LSFG_TMP/lsfg-vk-2.0.0.tar.xz" | awk '{print $1}')"
-      if [ "$GOT_SHA" = "$LSFG_SHA256" ]; then
-        mkdir -p "$HOME/.local"
-        rm -f "$HOME/.local/lib/liblsfg-vk.so" \
-              "$HOME/.local/share/vulkan/implicit_layer.d/VkLayer_LS_frame_generation.json"
-        tar -xJf "$LSFG_TMP/lsfg-vk-2.0.0.tar.xz" -C "$HOME/.local"
-        chmod +x "$HOME/.local/bin/lsfg-vk-cli" "$HOME/.local/bin/lsfg-vk-ui" 2>/dev/null || true
-        echo "[OK] Installed lsfg-vk 2.0.0 Vulkan layer into ~/.local (no sudo, SteamOS-update safe)."
-        LSFG_LAYER_OK=1
-      else
-        echo "[WARN] lsfg-vk archive checksum mismatch (expected $LSFG_SHA256, got $GOT_SHA); skipping lsfg-vk."
-      fi
+  if [ "$FG_MODE" = "auto" ]; then
+    LS_INFO="$(detect_lossless_scaling)"
+    LSFG_DLL_STATE="${LS_INFO%%|*}"
+    LSFG_DLL_PATH="${LS_INFO#*|}"
+    if [ "$LSFG_DLL_STATE" = "READY" ]; then
+      FG_MODE="lsfg-vk"
+      echo ""
+      echo "[AUTO] Detected Lossless Scaling lsfg-vk.dll — configuring lsfg-vk 2x."
+      echo "       (Tip: Re-run with --mako anytime to try free MAKO FG V1.34 instead!)"
     else
-      echo "[WARN] Could not download lsfg-vk 2.0.0 from $LSFG_URL; skipping Vulkan FG setup."
+      FG_MODE="mako"
+      echo ""
+      echo "[AUTO] Lossless Scaling lsfg-vk.dll not detected — installing FREE MAKO FG v5.9.0!"
+      echo "       (Zero paid software required. Re-run with --lsfg-vk if you install Lossless Scaling later.)"
     fi
   fi
 
-  if [ "$LSFG_LAYER_OK" -eq 1 ]; then
-    LS_INFO="$(python3 - <<'PYEOF'
-import os, re
-from pathlib import Path
-
-home = Path.home()
-roots = []
-seen = set()
-
-def add_root(p):
-    p = Path(p)
-    if not p.exists():
-        return
-    try:
-        key = str(p.resolve())
-    except OSError:
-        key = str(p)
-    if key not in seen:
-        seen.add(key)
-        roots.append(p)
-
-for c in (
-    home / ".local/share/Steam",
-    home / ".steam/steam",
-    home / ".steam/root",
-    home / ".var/app/com.valvesoftware.Steam/.local/share/Steam",
-):
-    add_root(c)
-    for vf in (c / "steamapps/libraryfolders.vdf", c / "config/libraryfolders.vdf"):
-        try:
-            txt = vf.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
-        for m in re.findall(r'(?m)^\s*"path"\s+"((?:\\.|[^"])*)"', txt):
-            add_root(m.replace(r'\"', '"').replace(r'\\', '\\'))
-
-for base in ("/run/media/mmcblk0p1", "/run/media/deck", "/run/media"):
-    bp = Path(base)
-    if bp.is_dir():
-        if (bp / "steamapps").is_dir():
-            add_root(bp)
-        else:
-            try:
-                for child in bp.iterdir():
-                    if child.is_dir() and (child / "steamapps").is_dir():
-                        add_root(child)
-            except OSError:
-                pass
-
-ls_dir = None
-dll_ready = None
-for r in roots:
-    cand = r / "steamapps/common/Lossless Scaling"
-    if cand.is_dir():
-        if ls_dir is None:
-            ls_dir = cand
-        if (cand / "lsfg-vk.dll").is_file():
-            dll_ready = cand / "lsfg-vk.dll"
-            break
-
-if dll_ready is not None:
-    print(f"READY|{dll_ready}")
-elif ls_dir is not None:
-    print(f"NEED_BETA|{ls_dir / 'lsfg-vk.dll'}")
-else:
-    print("MISSING|")
-PYEOF
-)"
-    LSFG_DLL_STATE="${LS_INFO%%|*}"
-    LSFG_DLL_PATH="${LS_INFO#*|}"
-
-    mkdir -p "$HOME/.config/lsfg-vk"
-    LSFG_CONF="$HOME/.config/lsfg-vk/conf.toml"
-    if [ -f "$LSFG_CONF" ] && [ ! -f "$LSFG_CONF.orig.bak" ]; then
-      cp "$LSFG_CONF" "$LSFG_CONF.orig.bak"
+  if [ "$FG_MODE" = "mako" ]; then
+    echo ""
+    echo "Configuring FREE Vulkan Frame Generation (MAKO Renderer v5.9.0 / MAKO FG V1.34)..."
+    MAKO_OK=0
+    if [ -x "$HOME/.local/bin/mako-launch" ] \
+       && [ -f "$HOME/.local/lib/libmako-render.so" ] \
+       && [ -f "$HOME/.local/lib/mako-fg/model/weights.bin" ]; then
+      echo "[OK] MAKO Renderer already installed in ~/.local (keeping existing install)."
+      MAKO_OK=1
+    else
+      MAKO_TMP="${TMP_DIR:-$(mktemp -d)}"
+      [ -z "$TMP_DIR" ] && TMP_DIR="$MAKO_TMP"
+      MAKO_TAR="$MAKO_TMP/MAKO-Renderer-v5.9.0-linux.tar.xz"
+      if [ -n "${MAKO_ARCHIVE_PATH:-}" ] && [ -f "$MAKO_ARCHIVE_PATH" ]; then
+        cp -f "$MAKO_ARCHIVE_PATH" "$MAKO_TAR"
+        MAKO_DL_OK=1
+      elif curl -fsSL "$MAKO_URL" -o "$MAKO_TAR"; then
+        MAKO_DL_OK=1
+      else
+        MAKO_DL_OK=0
+        echo "[WARN] Could not download MAKO Renderer v5.9.0 from $MAKO_URL; skipping MAKO setup."
+      fi
+      if [ "$MAKO_DL_OK" -eq 1 ]; then
+        GOT_SHA="$(sha256sum "$MAKO_TAR" | awk '{print $1}')"
+        if [ "$GOT_SHA" = "$MAKO_SHA256" ]; then
+          mkdir -p "$HOME/.local"
+          tar -xJf "$MAKO_TAR" -C "$HOME/.local" \
+            --exclude='Install MAKO Renderer' \
+            --exclude='MAKO-Renderer-install-manifest.txt'
+          chmod +x "$HOME/.local/bin"/mako-* "$HOME/.local/lib/mako-fg/mako-fg-host" 2>/dev/null || true
+          echo "[OK] Installed MAKO Renderer v5.9.0 into ~/.local (no sudo, SteamOS-update safe)."
+          MAKO_OK=1
+        else
+          echo "[WARN] MAKO archive checksum mismatch (expected $MAKO_SHA256, got $GOT_SHA); skipping MAKO setup."
+        fi
+      fi
     fi
 
-    python3 - "$LSFG_CONF" "$LSFG_DLL_PATH" "$APPID" <<'PYEOF'
+    if [ "$MAKO_OK" -eq 1 ]; then
+      mkdir -p "$HOME/.config/mako-render"
+      MAKO_CONF="$HOME/.config/mako-render/conf.toml"
+      if [ -f "$MAKO_CONF" ] && [ ! -f "$MAKO_CONF.orig.bak" ]; then
+        cp "$MAKO_CONF" "$MAKO_CONF.orig.bak"
+      fi
+
+      python3 - "$MAKO_CONF" <<'PYEOF'
+import json, sys
+from pathlib import Path
+
+conf_path = Path(sys.argv[1])
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
+
+def toml_key(k):
+    if k and all(c.isalnum() or c in "_-" for c in k):
+        return k
+    return json.dumps(k, ensure_ascii=False)
+
+def toml_val(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, float):
+        return repr(v)
+    if isinstance(v, str):
+        return json.dumps(v, ensure_ascii=False).replace("\x7f", "\\u007f")
+    if isinstance(v, list):
+        return "[ " + ", ".join(toml_val(x) for x in v) + " ]"
+    raise TypeError(type(v))
+
+def emit_table(lines, tbl, prefix=""):
+    subtables = []
+    for k, v in tbl.items():
+        if isinstance(v, dict):
+            subtables.append((k, v))
+        else:
+            lines.append(f"{toml_key(k)} = {toml_val(v)}")
+    for k, v in subtables:
+        header = f"{prefix}.{toml_key(k)}" if prefix else toml_key(k)
+        lines.extend(["", f"[{header}]"])
+        emit_table(lines, v, header)
+
+global_cfg = {"allow_fp16": True}
+other_profiles = []
+extra_top = {}
+
+if conf_path.is_file() and tomllib is not None:
+    try:
+        parsed = tomllib.loads(conf_path.read_text(encoding="utf-8", errors="ignore"))
+        if parsed.get("version") == 2:
+            if isinstance(parsed.get("global"), dict):
+                global_cfg = dict(parsed["global"])
+                global_cfg.setdefault("allow_fp16", True)
+            for k, v in parsed.items():
+                if k not in ("version", "global", "profile"):
+                    extra_top[k] = v
+            for p in parsed.get("profile", []):
+                name = str(p.get("name", ""))
+                ai = p.get("active_in", [])
+                if isinstance(ai, str):
+                    ai = [ai]
+                ai_low = [str(x).lower() for x in ai]
+                if name == "Star Wars: Zero Company" or ai_low == ["swzerocompany.exe"]:
+                    continue
+                other_profiles.append(p)
+    except Exception:
+        pass
+
+swzc_profile = {
+    "name": "Star Wars: Zero Company",
+    "active_in": ["SWZeroCompany.exe"],
+    "frame_generation_provisioned": True,
+    "frame_generation_enabled": True,
+    "frame_generation_model": "mako-fg",
+    "multiplier": 2,
+    "mako_fg_mode": "balanced",
+    "flow_scale": 0.75,
+    "scaling_enabled": False,
+    "overlay": False,
+}
+
+lines = ["version = 2", "", "[global]"]
+emit_table(lines, global_cfg, "global")
+for k, v in extra_top.items():
+    if isinstance(v, dict):
+        lines.extend(["", f"[{toml_key(k)}]"])
+        emit_table(lines, v, toml_key(k))
+    else:
+        lines.append(f"{toml_key(k)} = {toml_val(v)}")
+for p in other_profiles + [swzc_profile]:
+    lines.extend(["", "[[profile]]"])
+    emit_table(lines, p, "profile")
+
+conf_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+PYEOF
+      echo "[OK] Configured ~/.config/mako-render/conf.toml (SWZeroCompany.exe -> MAKO FG V1.34, 2x Balanced, Flow 0.75, FP16)."
+      MAKO_STATUS="ok"
+    fi
+  elif [ "$FG_MODE" = "lsfg-vk" ]; then
+    echo ""
+    echo "Configuring Vulkan Frame Generation (lsfg-vk 2.0.0 for Steam Deck OLED 90 Hz)..."
+    LSFG_LAYER_OK=0
+    if [ -f "$HOME/.local/lib/liblsfg-vk-layer.so" ] \
+       && [ -f "$HOME/.local/share/vulkan/implicit_layer.d/VkLayer_LSFGVK_frame_generation.json" ] \
+       && [ -x "$HOME/.local/bin/lsfg-vk-cli" ]; then
+      echo "[OK] lsfg-vk 2.0.0 Vulkan layer already installed in ~/.local (keeping existing install)."
+      LSFG_LAYER_OK=1
+    else
+      LSFG_TMP="${TMP_DIR:-$(mktemp -d)}"
+      [ -z "$TMP_DIR" ] && TMP_DIR="$LSFG_TMP"
+      if curl -fsSL "$LSFG_URL" -o "$LSFG_TMP/lsfg-vk-2.0.0.tar.xz"; then
+        GOT_SHA="$(sha256sum "$LSFG_TMP/lsfg-vk-2.0.0.tar.xz" | awk '{print $1}')"
+        if [ "$GOT_SHA" = "$LSFG_SHA256" ]; then
+          mkdir -p "$HOME/.local"
+          rm -f "$HOME/.local/lib/liblsfg-vk.so" \
+                "$HOME/.local/share/vulkan/implicit_layer.d/VkLayer_LS_frame_generation.json"
+          tar -xJf "$LSFG_TMP/lsfg-vk-2.0.0.tar.xz" -C "$HOME/.local"
+          chmod +x "$HOME/.local/bin/lsfg-vk-cli" "$HOME/.local/bin/lsfg-vk-ui" 2>/dev/null || true
+          echo "[OK] Installed lsfg-vk 2.0.0 Vulkan layer into ~/.local (no sudo, SteamOS-update safe)."
+          LSFG_LAYER_OK=1
+        else
+          echo "[WARN] lsfg-vk archive checksum mismatch (expected $LSFG_SHA256, got $GOT_SHA); skipping lsfg-vk."
+        fi
+      else
+        echo "[WARN] Could not download lsfg-vk 2.0.0 from $LSFG_URL; skipping Vulkan FG setup."
+      fi
+    fi
+
+    if [ "$LSFG_LAYER_OK" -eq 1 ]; then
+      if [ -z "$LSFG_DLL_PATH" ]; then
+        LS_INFO="$(detect_lossless_scaling)"
+        LSFG_DLL_STATE="${LS_INFO%%|*}"
+        LSFG_DLL_PATH="${LS_INFO#*|}"
+      fi
+
+      mkdir -p "$HOME/.config/lsfg-vk"
+      LSFG_CONF="$HOME/.config/lsfg-vk/conf.toml"
+      if [ -f "$LSFG_CONF" ] && [ ! -f "$LSFG_CONF.orig.bak" ]; then
+        cp "$LSFG_CONF" "$LSFG_CONF.orig.bak"
+      fi
+
+      python3 - "$LSFG_CONF" "$LSFG_DLL_PATH" "$APPID" <<'PYEOF'
 import json, os, sys
 from pathlib import Path
 
@@ -514,23 +787,24 @@ for name in sorted(profiles.keys()):
 conf_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 PYEOF
 
-    if "$HOME/.local/bin/lsfg-vk-cli" validate --config "$LSFG_CONF" >/dev/null 2>&1; then
-      echo "[OK] Configured & validated ~/.config/lsfg-vk/conf.toml (AppID $APPID -> 2x, Performance Mode, Flow Scale 0.75, FP16)."
-      LSFG_STATUS="ok"
-    else
-      echo "[OK] Wrote ~/.config/lsfg-vk/conf.toml (AppID $APPID -> 2x, Performance Mode, Flow Scale 0.75, FP16)."
-      LSFG_STATUS="ok"
-    fi
+      if "$HOME/.local/bin/lsfg-vk-cli" validate --config "$LSFG_CONF" >/dev/null 2>&1; then
+        echo "[OK] Configured & validated ~/.config/lsfg-vk/conf.toml (AppID $APPID -> 2x, Performance Mode, Flow Scale 0.75, FP16)."
+        LSFG_STATUS="ok"
+      else
+        echo "[OK] Wrote ~/.config/lsfg-vk/conf.toml (AppID $APPID -> 2x, Performance Mode, Flow Scale 0.75, FP16)."
+        LSFG_STATUS="ok"
+      fi
 
-    if [ "$LSFG_DLL_STATE" = "READY" ]; then
-      echo "[OK] Detected Lossless Scaling lsfg-vk.dll at: $LSFG_DLL_PATH"
-    elif [ "$LSFG_DLL_STATE" = "NEED_BETA" ]; then
-      echo "[ACTION NEEDED] Lossless Scaling found, but it is not on the 'lsfg-vk' beta branch yet!"
-      echo "                In Steam: Lossless Scaling -> Properties -> Betas -> select 'lsfg-vk'"
-      echo "                (Path $LSFG_DLL_PATH is already pre-configured — just switch beta & play!)"
-    else
-      echo "[NOTE] Lossless Scaling not found in Steam libraries yet."
-      echo "       Install Lossless Scaling on Steam, switch its Beta to 'lsfg-vk', then re-run install.sh."
+      if [ "$LSFG_DLL_STATE" = "READY" ]; then
+        echo "[OK] Detected Lossless Scaling lsfg-vk.dll at: $LSFG_DLL_PATH"
+      elif [ "$LSFG_DLL_STATE" = "NEED_BETA" ]; then
+        echo "[ACTION NEEDED] Lossless Scaling found, but it is not on the 'lsfg-vk' beta branch yet!"
+        echo "                In Steam: Lossless Scaling -> Properties -> Betas -> select 'lsfg-vk'"
+        echo "                (Path $LSFG_DLL_PATH is already pre-configured — just switch beta & play!)"
+      else
+        echo "[NOTE] Lossless Scaling not found in Steam libraries yet."
+        echo "       Install Lossless Scaling on Steam (beta: 'lsfg-vk'), or re-run with --mako for FREE frame gen!"
+      fi
     fi
   fi
 fi
@@ -538,22 +812,32 @@ fi
 echo ""
 echo "=================================================================="
 if [ "$NO_FRAMEGEN" = "1" ]; then
-  echo "INSTALLATION COMPLETE! (v3.2 - UE4SS-Free, Native Cooldowns, Idle-Unit Gate, RDNA2 TDP Tuned, No Frame Gen)"
+  echo "INSTALLATION COMPLETE! (v3.3 - Native Scalability + Deck Options Menu, No Frame Gen)"
+elif [ "$MAKO_STATUS" = "ok" ]; then
+  echo "INSTALLATION COMPLETE! (v3.3 - Native Scalability + Deck Options Menu + FREE MAKO FG 2x)"
+elif [ "$LSFG_STATUS" = "ok" ]; then
+  echo "INSTALLATION COMPLETE! (v3.3 - Native Scalability + Deck Options Menu + lsfg-vk 2x)"
 else
-  echo "INSTALLATION COMPLETE! (v3.2 - UE4SS-Free, Native Cooldowns, Idle-Unit Gate, RDNA2 TDP Tuned + lsfg-vk 2x)"
+  echo "INSTALLATION COMPLETE! (v3.3 - Native Scalability + Deck Options Menu)"
 fi
 echo ""
 echo "FINAL STEP - In Steam -> Star Wars: Zero Company -> Properties ->"
 echo "General -> Launch Options, set:"
 echo ""
-if [ "$LSFG_STATUS" = "ok" ]; then
+if [ "$MAKO_STATUS" = "ok" ]; then
+  echo '  WINEDLLOVERRIDES="version=n,b" RADV_PERFTEST=gpl ~/.local/bin/mako-launch %command%'
+  echo ""
+  echo "  (No paid Lossless Scaling needed! mako-launch automatically isolates Gamescope WSI"
+  echo "   and disables competing lsfg-vk layers so MAKO FG V1.34 runs cleanly.)"
+  echo "  (Tip: Add DISABLE_MAKO=1 anytime to compare native vs 2x.)"
+  echo "  (Options -> Graphics now unlocks native Low/Med/High/Epic tiers + Steam Deck Optimization!)"
+elif [ "$LSFG_STATUS" = "ok" ]; then
   echo '  WINEDLLOVERRIDES="version=n,b" RADV_PERFTEST=gpl ENABLE_GAMESCOPE_WSI=0 DXVK_HDR=0 %command%'
   echo ""
   echo "  (UE4SS/dwmapi=n,b is no longer needed! version=n,b loads the native C++20"
   echo "   engine optimizer; RADV_PERFTEST=gpl cuts shader stutter; ENABLE_GAMESCOPE_WSI=0"
   echo "   DXVK_HDR=0 enables smooth lsfg-vk 2x.)"
-  echo "  (Upscaling is unlocked in Options! TIP: Use TAA at 67-75% instead of FSR —"
-  echo "   saves ~3.4 ms GPU + 13% CPU on Steam Deck RDNA 2!)"
+  echo "  (Options -> Graphics now unlocks native Low/Med/High/Epic tiers + Steam Deck Optimization!)"
   if [ "$LSFG_DLL_STATE" = "NEED_BETA" ]; then
     echo ""
     echo "ONE-TIME LOSSLESS SCALING STEP:"
@@ -563,7 +847,7 @@ if [ "$LSFG_STATUS" = "ok" ]; then
     echo ""
     echo "TO ACTIVATE 2x FRAME GEN:"
     echo "  1. Install Lossless Scaling on Steam -> Properties -> Betas -> 'lsfg-vk'"
-    echo "  2. Re-run this install command once so lsfg-vk.dll is auto-linked."
+    echo "  2. Re-run this install command (or use --mako for FREE MAKO FG 2x)."
   fi
   echo ""
   echo "  Tip: Add DISABLE_LSFGVK=1 to Launch Options anytime to compare native vs 2x."
@@ -571,7 +855,6 @@ else
   echo '  WINEDLLOVERRIDES="version=n,b" RADV_PERFTEST=gpl %command%'
   echo ""
   echo "  (UE4SS/dwmapi=n,b is no longer needed! Native only, no frame gen.)"
-  echo "  (Upscaling is unlocked in Options! TIP: Use TAA at 67-75% instead of FSR —"
-  echo "   saves ~3.4 ms GPU + 13% CPU on Steam Deck RDNA 2!)"
+  echo "  (Options -> Graphics now unlocks native Low/Med/High/Epic tiers + Steam Deck Optimization!)"
 fi
 echo "=================================================================="

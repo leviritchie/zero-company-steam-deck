@@ -27,7 +27,7 @@ $NeedDownload = -not (
     (Test-Path (Join-Path $PayloadDir "Layer2_Runtime_Optimizer\GameDir\SWZeroCompany\Binaries\Win64\version.dll"))
 )
 if ($NeedDownload) {
-    Write-Host "Downloading latest v3.2 release bundle from GitHub Releases..."
+    Write-Host "Downloading latest v3.3 release bundle from GitHub Releases..."
     $TempDir = Join-Path $env:TEMP ("swzc_deck60_" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
     $zipPath = Join-Path $TempDir "bundle.zip"
@@ -86,6 +86,9 @@ try {
         $txt = Get-Content $gusDst -Raw
         $txt = [regex]::Replace($txt, '(?m)^UpscaleType=TAAU\s*$', 'UpscaleType=TAA')
         $txt = [regex]::Replace($txt, '(?m)^MinResolutionPercentage=100(\.0+)?\s*$', 'MinResolutionPercentage=50.000000')
+        $txt = [regex]::Replace($txt, '(?m)^bCanApplyFrameGeneration=.*$', 'bCanApplyFrameGeneration=True')
+        $txt = [regex]::Replace($txt, '(?m)^bUserDynResEnabled=.*$', 'bUserDynResEnabled=False')
+        $txt = [regex]::Replace($txt, '(?m)^bUseDynamicResolution=.*$', 'bUseDynamicResolution=False')
         Set-Content -Path $gusDst -Value $txt -NoNewline
         Write-Host "[OK] Preserved existing GameUserSettings.ini (upscaling & personal settings kept)"
     }
@@ -127,7 +130,7 @@ try {
         }
     }
     Write-Host "[OK] Installed Layer 2 (UE4SS-free native C++20 version.dll)"
-    Write-Host "Done! v3.2 installed. Tip: TAA at 67-75% is fastest on handheld RDNA 2 GPUs."
+    Write-Host "Done! v3.3 installed. Tip: Native scalability + Steam Deck Optimization menu unlocked in Options -> Graphics."
 } finally {
     if ($TempDir -and (Test-Path $TempDir)) { Remove-Item -Recurse -Force $TempDir }
 }

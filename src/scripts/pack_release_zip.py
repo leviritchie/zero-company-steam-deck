@@ -90,7 +90,7 @@ def main():
                 if os.path.abspath(os.path.join(dirpath, fn)) == out_zip:
                     continue
                 arcname = posix_dir + "/" + fn
-                if args.version_dll and arcname == dll_arc:
+                if args.version_dll and fn.lower().endswith(".dll"):
                     continue
                 if args.meshes_dir and arcname in mesh_arcs:
                     continue

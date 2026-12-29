@@ -71,7 +71,7 @@ done
 
 # 3. Remove native version.dll and any legacy SWZC_DeckOptimizer / UE4SS runtime
 WIN64="$GAME_DIR/SWZeroCompany/Binaries/Win64"
-rm -f "$WIN64/version.dll" "$WIN64/SWZC_DeckNative.log"
+rm -f "$WIN64/version.dll" "$WIN64/SWZC_DeckNative.log" "$WIN64/SWZC_DeckNative.ini"
 rm -rf "$WIN64/ue4ss/Mods/SWZC_DeckOptimizer"
 if [ -f "$WIN64/ue4ss/UE4SS-settings.ini.orig.bak" ]; then
   mv -f "$WIN64/ue4ss/UE4SS-settings.ini.orig.bak" "$WIN64/ue4ss/UE4SS-settings.ini"
@@ -159,6 +159,91 @@ print("[OK] Removed Star Wars: Zero Company profile from ~/.config/lsfg-vk/conf.
 PYEOF
 fi
 
+# 5. Remove Star Wars: Zero Company profile from ~/.config/mako-render/conf.toml (keep MAKO & other games intact)
+MAKO_CONF="$HOME/.config/mako-render/conf.toml"
+if [ -f "$MAKO_CONF" ]; then
+  python3 - "$MAKO_CONF" <<'PYEOF'
+import json, sys
+from pathlib import Path
+
+conf_path = Path(sys.argv[1])
+try:
+    import tomllib
+except ImportError:
+    sys.exit(0)
+
+def toml_key(k):
+    if k and all(c.isalnum() or c in "_-" for c in k):
+        return k
+    return json.dumps(k, ensure_ascii=False)
+
+def toml_val(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, float):
+        return repr(v)
+    if isinstance(v, str):
+        return json.dumps(v, ensure_ascii=False).replace("\x7f", "\\u007f")
+    if isinstance(v, list):
+        return "[ " + ", ".join(toml_val(x) for x in v) + " ]"
+    raise TypeError(type(v))
+
+def emit_table(lines, tbl, prefix=""):
+    subtables = []
+    for k, v in tbl.items():
+        if isinstance(v, dict):
+            subtables.append((k, v))
+        else:
+            lines.append(f"{toml_key(k)} = {toml_val(v)}")
+    for k, v in subtables:
+        header = f"{prefix}.{toml_key(k)}" if prefix else toml_key(k)
+        lines.extend(["", f"[{header}]"])
+        emit_table(lines, v, header)
+
+try:
+    parsed = tomllib.loads(conf_path.read_text(encoding="utf-8", errors="ignore"))
+except Exception:
+    sys.exit(0)
+
+if parsed.get("version") != 2:
+    sys.exit(0)
+
+kept = []
+removed = False
+for p in parsed.get("profile", []):
+    name = str(p.get("name", ""))
+    ai = p.get("active_in", [])
+    if isinstance(ai, str):
+        ai = [ai]
+    ai_low = [str(x).lower() for x in ai]
+    if name == "Star Wars: Zero Company" or ai_low == ["swzerocompany.exe"]:
+        removed = True
+        continue
+    kept.append(p)
+
+if not removed:
+    sys.exit(0)
+
+lines = ["version = 2"]
+for k, v in parsed.items():
+    if k in ("version", "profile"):
+        continue
+    if isinstance(v, dict):
+        lines.extend(["", f"[{toml_key(k)}]"])
+        emit_table(lines, v, toml_key(k))
+    else:
+        lines.append(f"{toml_key(k)} = {toml_val(v)}")
+for p in kept:
+    lines.extend(["", "[[profile]]"])
+    emit_table(lines, p, "profile")
+
+conf_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+print("[OK] Removed Star Wars: Zero Company profile from ~/.config/mako-render/conf.toml")
+PYEOF
+fi
+
 echo ""
 echo "[OK] Uninstall complete!"
-echo "Remember to clear WINEDLLOVERRIDES / RADV_PERFTEST / ENABLE_GAMESCOPE_WSI / DXVK_HDR from Steam -> Properties -> Launch Options."
+echo "Remember to clear WINEDLLOVERRIDES / RADV_PERFTEST / ENABLE_GAMESCOPE_WSI / DXVK_HDR / ~/.local/bin/mako-launch from Steam -> Properties -> Launch Options."

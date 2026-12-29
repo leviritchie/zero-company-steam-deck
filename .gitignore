@@ -7,3 +7,5 @@
 *.ucas
 *.utoc
 ZZZ_SteamDeckV*_Meshes_P.pak
+__pycache__/
+*.pyc

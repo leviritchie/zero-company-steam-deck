@@ -1,4 +1,4 @@
-// SWZC_DeckNative v3.2 — Zero-Dependency, UE4SS-FREE Native C++20 Engine Optimizer (version.dll)
+// SWZC_DeckNative v3.3 — Zero-Dependency, UE4SS-FREE Native C++20 Engine Optimizer (version.dll)
 // Star Wars: Zero Company (UE 5.6.1, Steam Build 26445778)
 //
 // v3.2 Steam Deck OLED Telemetry-Tuned Release (visual-identity preserving; upscaling unlocked!):
@@ -10,6 +10,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "gpu_prof_addon.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -94,6 +95,23 @@ static bool g_optNoCoord = false;
 static bool g_optNoBpGov = false;
 static bool g_optNoShPrune = false;
 static bool g_optNoIdleMove = false;
+// v3.4 Persistent Menu-Controlled Steam Deck Settings (SWZC_DeckNative.ini)
+static wchar_t g_iniPath[MAX_PATH] = {};
+static std::atomic<int32_t> g_optLocalLightCull{0};  // 0=Off (shadow trim only), 1=Balanced (<600cm), 2=Aggressive (<1200cm)
+static std::atomic<bool> g_optSmartMoveCache{true};  // BP_SATA_Move world-cursor-dirty cache
+static std::atomic<bool> g_optMatSplit{true};        // Pillar 1 Hero/World material quality split
+static std::atomic<int32_t> g_optFsr3Async{0};       // r.FidelityFX.FI.AllowAsyncWorkloads (0=Sync recommended on Deck)
+static std::atomic<bool> g_fgForceCanApply{false};
+static std::atomic<bool> g_fgLockOn{false};
+static std::atomic<uint64_t> g_ffxSwapChainCalls{0};
+static std::atomic<int64_t> g_ffxSwapChainLastHr{0};
+static std::atomic<uint64_t> g_ffxCustomPresentPtr{0};
+static std::atomic<uint32_t> g_fgLastMode{0};
+static std::atomic<uint32_t> g_fgLastCanApply{0};
+static std::atomic<uint32_t> g_fgLastAppActive{0};
+static std::atomic<uint64_t> g_ffxInterpViewCalls{0};
+static std::atomic<uint64_t> g_ffxInterpViewOk{0};
+static std::atomic<uint64_t> g_ffxInterpFrameCalls{0};
 static wchar_t g_benchCmdPath[MAX_PATH] = {};
 static wchar_t g_benchRespPath[MAX_PATH] = {};
 static int64_t g_lastBenchPollQpc = 0;
@@ -429,7 +447,10 @@ static uint8_t ClassifyMaterial(const void* obj) {
         "iris","cornea","lash","brow","teeth","tongue","_face","/face","face_","beard","stubble",
         "armor","/weapons/","weapon","blaster","lightsaber","saber","droid","astromech","hologram",
         "holo_","_holo","portrait","hawks","togruta","twilek","metahuman","cloak","cape","cloth",
-        "/ui/","/slate/","tactical/targeting","mm_movement","tactical_outlines"
+        "/ui/","/slate/","tactical/targeting","mm_movement","tactical_outlines",
+        "sata","broccoli","tactical","grid","range","selection","highlight","indicator","outline",
+        "cursor","path","reticle","marker","beacon","zone","region","fx_ui","decal_ui","bp_ui_",
+        "/fx/","/vfx/","niagara","cover_ui","move_"
     };
     static const char* const kWorld[] = {
         "/environments/","mm_landscapes","mm_rocks","mm_foliage","mm_decals","cliffrock","embankment",
@@ -446,6 +467,7 @@ static uint8_t ClassifyMaterial(const void* obj) {
 static uint8_t GetTargetQuality(const void* obj, uint8_t reqQ) {
     g_matCalls.fetch_add(1, std::memory_order_relaxed);
     uint8_t globalQ = g_globalMatQuality ? *g_globalMatQuality : 0;
+    if (!g_optMatSplit.load(std::memory_order_relaxed)) return (reqQ == 4) ? globalQ : reqQ;
     if (globalQ != 0 || (reqQ != 4 && reqQ != 0)) return (reqQ == 4) ? globalQ : reqQ;
     AcquireSRWLockShared(&g_matLock);
     auto it = g_matCache.find(obj);
@@ -553,15 +575,16 @@ static int32_t ResolveClassPolicyMs(const void* uclass) {
     if (ContainsAny(p, kNever, sizeof(kNever)/sizeof(kNever[0]))) return 0;
 
     if (p.find("bp_editortickable") != std::string::npos) return -1; // dead editor component in shipping!
-    if (p.find("bp_objecthidingcomponent") != std::string::npos) return 66; // 15 Hz (wall fading stays smooth!)
-    if (p.find("bp_sata_move") != std::string::npos) return 33; // 30 Hz Move holo (was 1.5ms/call!)
-    if (p.find("c_cameracomposercoordinator") != std::string::npos) return g_optNoCoord ? 0 : 50; // 20 Hz (cuts another 50% on Deck!)
-    if (p.find("abrunoworldspacecursor") != std::string::npos) return 25; // 40 Hz snappy tactical cursor
-    if (p.find("char_enemy_") != std::string::npos) return 50; // 20 Hz idle enemy droids
-    if (p.find("bp_weaponfirecomponent") != std::string::npos) return 33; // 30 Hz
-    if (p.find("timelinecomponent") != std::string::npos) return 33; // 30 Hz (dt accumulated)
-    if (p.find("amc_worldframe") != std::string::npos) return 50;
-    if (p.find("c_worldframecomponent") != std::string::npos) return 66;
+    if (p.find("bp_objecthidingcomponent") != std::string::npos) return 50; // 20 Hz wall fade
+    // NEVER throttle movement, characters, animations, timelines, cameras, cursors, or UI!
+    if (p.find("bp_sata_move") != std::string::npos) return 0;
+    if (p.find("c_cameracomposercoordinator") != std::string::npos) return 0;
+    if (p.find("abrunoworldspacecursor") != std::string::npos) return 0;
+    if (p.find("char_enemy_") != std::string::npos) return 0;
+    if (p.find("bp_weaponfirecomponent") != std::string::npos) return 0;
+    if (p.find("timelinecomponent") != std::string::npos) return 0;
+    if (p.find("amc_worldframe") != std::string::npos) return 0;
+    if (p.find("c_worldframecomponent") != std::string::npos) return 0;
     if (p.find("bp_ambientweathercontroller") != std::string::npos) return 50;
     if (p.find("bp_fx_env_ambienteffect") != std::string::npos) return 50;
     if (p.find("bp_objectivehighlight_cameratarget") != std::string::npos) return 50;
@@ -569,10 +592,10 @@ static int32_t ResolveClassPolicyMs(const void* uclass) {
     if (p.find("bpc_tauntfxcomponent") != std::string::npos) return 80;
     if (p.find("bp_ambientcombatcomponent") != std::string::npos) return 100;
     if (p.find("c_stagesnapping") != std::string::npos) return 100;
-    if (p.find("bp_door_") != std::string::npos) return 66;
-    if (p.find("bp_unitflagcomponent") != std::string::npos) return 50;
-    if (p.find("bp_physicalanimcomponent") != std::string::npos) return 50;
-    if (p.find("physicalanimationcomponent") != std::string::npos) return 50;
+    if (p.find("bp_door_") != std::string::npos) return 0;
+    if (p.find("bp_unitflagcomponent") != std::string::npos) return 0;
+    if (p.find("bp_physicalanimcomponent") != std::string::npos) return 0;
+    if (p.find("physicalanimationcomponent") != std::string::npos) return 0;
     if (p.find("akcomponent") != std::string::npos) return 60;
     if (p.find("foleycomponent") != std::string::npos) return 60;
     if (p.find("gearkitcomponent") != std::string::npos) return 80;
@@ -656,20 +679,222 @@ static inline bool ShouldRunTick(const void* target, float& dt) {
     return ShouldRunDynamicTick(target, dt, minMs);
 }
 
-static void __fastcall Hook_CompTick(void* self, float dt, int32_t tickType, void* myThread, void* graphEvent) {
-    void* target = const_cast<void*>(SafeReadPtr(self, 0x28));
-    if (!g_optNoTickGov && target) {
-        const void* cls = SafeReadPtr(target, 0x10);
-        // Dynamic idle-unit CharacterMovementComponent gating (Velocity == 0 && Acceleration == 0 -> 10 Hz)
-        if (!g_optNoIdleMove && g_cmcCls && cls == g_cmcCls && g_cmcVel.offset >= 0 && g_cmcAcc.offset >= 0) {
-            if (SafeIsCmcStationary(target, g_cmcVel.offset, g_cmcAcc.offset)) {
-                if (!ShouldRunDynamicTick(target, dt, 100)) return;
-            } else {
-                FlushAccumDt(target, dt);
-            }
-            g_origCompTick(self, dt, tickType, myThread, graphEvent);
+// v3.3 On-Demand Zen 2 CPU Profiler (@CPU_PROF) — zero overhead when g_cpuProfArmed == false
+static std::atomic<bool> g_cpuProfArmed{false};
+static std::atomic<uint32_t> g_cpuProfFrames{0};
+static int64_t g_cpuProfStartQpc = 0;
+static std::atomic<int64_t> g_cpuWorldTickQpc{0};
+static std::atomic<int64_t> g_cpuTickGroupQpc[8] = {};
+static std::atomic<uint64_t> g_cpuTickGroupCalls[8] = {};
+static std::atomic<int64_t> g_cpuSendEofQpc{0};
+static std::atomic<uint64_t> g_cpuSendEofCalls{0};
+static std::atomic<int64_t> g_cpuSlateTickQpc{0};
+static std::atomic<uint64_t> g_cpuSlateTickCalls{0};
+struct CpuAgg { int64_t qpc = 0; uint64_t calls = 0; };
+static SRWLOCK g_cpuProfLock = SRWLOCK_INIT;
+static std::unordered_map<const void*, CpuAgg> g_cpuComp, g_cpuAct, g_cpuBp;
+static std::unordered_map<uintptr_t, CpuAgg> g_cpuSlate;
+
+using FnRunTickGroup = void(__fastcall*)(void* self, int32_t Group, uint8_t bBlockUntilComplete);
+using FnSendEof = void(__fastcall*)(void* world);
+using FnSlateTick = void(__fastcall*)(void* slateApp, uint8_t tickType);
+static FnRunTickGroup g_origRunTickGroup = nullptr;
+static FnSendEof g_origSendEof = nullptr;
+static FnSlateTick g_origSlateTick = nullptr;
+
+static void __fastcall Hook_RunTickGroup(void* self, int32_t Group, uint8_t bBlockUntilComplete) {
+    if (!g_cpuProfArmed.load(std::memory_order_relaxed)) {
+        g_origRunTickGroup(self, Group, bBlockUntilComplete);
+        return;
+    }
+    int64_t t0 = QpcNow();
+    g_origRunTickGroup(self, Group, bBlockUntilComplete);
+    int64_t dq = QpcNow() - t0;
+    if (Group >= 0 && Group < 8) {
+        g_cpuTickGroupQpc[Group].fetch_add(dq, std::memory_order_relaxed);
+        g_cpuTickGroupCalls[Group].fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+static void __fastcall Hook_SendEof(void* world) {
+    if (!g_cpuProfArmed.load(std::memory_order_relaxed)) {
+        g_origSendEof(world);
+        return;
+    }
+    int64_t t0 = QpcNow();
+    g_origSendEof(world);
+    g_cpuSendEofQpc.fetch_add(QpcNow() - t0, std::memory_order_relaxed);
+    g_cpuSendEofCalls.fetch_add(1, std::memory_order_relaxed);
+}
+
+static void __fastcall Hook_SlateTick(void* slateApp, uint8_t tickType) {
+    if (!g_cpuProfArmed.load(std::memory_order_relaxed)) {
+        g_origSlateTick(slateApp, tickType);
+        return;
+    }
+    int64_t t0 = QpcNow();
+    g_origSlateTick(slateApp, tickType);
+    g_cpuSlateTickQpc.fetch_add(QpcNow() - t0, std::memory_order_relaxed);
+    g_cpuSlateTickCalls.fetch_add(1, std::memory_order_relaxed);
+}
+
+static inline void RecordCpu(std::unordered_map<const void*, CpuAgg>& m, const void* key, int64_t dq) {
+    AcquireSRWLockExclusive(&g_cpuProfLock);
+    auto& a = m[key]; a.qpc += dq; a.calls += 1;
+    ReleaseSRWLockExclusive(&g_cpuProfLock);
+}
+
+static void DumpCpuProfile() {
+    uint32_t nf = std::max<uint32_t>(1, g_cpuProfFrames.load(std::memory_order_relaxed));
+    double winMs = (double)(QpcNow() - g_cpuProfStartQpc) * 1000.0 / (double)g_qpcFreq;
+    double wtMs = (double)g_cpuWorldTickQpc.load(std::memory_order_relaxed) * 1000.0 / (double)g_qpcFreq;
+
+    FILE* f = fopen("Z:\\tmp\\swzc_cpu_prof.txt", "w");
+    if (!f) return;
+    fprintf(f, "=== ZEN 2 CPU GAMETHREAD PROFILE ===\n");
+    fprintf(f, "frames=%u window=%.1fms avgFrame=%.2fms UWorld::Tick=%.2fms/f (non-WorldTick=%.2fms/f)\n\n",
+            nf, winMs, winMs / nf, wtMs / nf, (winMs - wtMs) / nf);
+    static const char* const kTGNames[8] = {
+        "TG_PrePhysics", "TG_StartPhysics", "TG_DuringPhysics", "TG_EndPhysics",
+        "TG_PostPhysics", "TG_PostUpdateWork", "TG_LastDemotable", "TG_NewlySpawned"
+    };
+    double tgSum = 0.0;
+    fprintf(f, "--- PHASE BREAKDOWN (ms/frame) ---\n");
+    for (int g = 0; g < 8; ++g) {
+        double gms = (double)g_cpuTickGroupQpc[g].load(std::memory_order_relaxed) * 1000.0 / (double)g_qpcFreq / nf;
+        uint64_t gc = g_cpuTickGroupCalls[g].load(std::memory_order_relaxed);
+        tgSum += gms;
+        if (gc > 0 || gms > 0.001) {
+            fprintf(f, "  %-22s %6.3f ms/f (%5.1f calls/f)\n", kTGNames[g], gms, (double)gc / nf);
+        }
+    }
+    double eofMs = (double)g_cpuSendEofQpc.load(std::memory_order_relaxed) * 1000.0 / (double)g_qpcFreq / nf;
+    double slateTickMs = (double)g_cpuSlateTickQpc.load(std::memory_order_relaxed) * 1000.0 / (double)g_qpcFreq / nf;
+    fprintf(f, "  %-22s %6.3f ms/f\n", "Sum(RunTickGroup)", tgSum);
+    fprintf(f, "  %-22s %6.3f ms/f (%5.1f calls/f)\n", "SendAllEndOfFrameUpd", eofMs, (double)g_cpuSendEofCalls.load() / nf);
+    fprintf(f, "  %-22s %6.3f ms/f (%5.1f calls/f)\n", "FSlateApplication::Tick", slateTickMs, (double)g_cpuSlateTickCalls.load() / nf);
+    fprintf(f, "  %-22s %6.3f ms/f\n\n", "Other UWorld::Tick", (wtMs / nf) - tgSum - eofMs);
+
+    auto dumpPtrMap = [&](const char* title, std::unordered_map<const void*, CpuAgg>& mp) {
+        std::vector<std::pair<const void*, CpuAgg>> v(mp.begin(), mp.end());
+        std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second.qpc > b.second.qpc; });
+        double tot = 0; for (auto& x : v) tot += (double)x.second.qpc * 1000.0 / (double)g_qpcFreq;
+        fprintf(f, "--- %s (total=%.2f ms/frame) ---\n", title, tot / nf);
+        for (size_t i = 0; i < std::min<size_t>(20, v.size()); ++i) {
+            double ms = (double)v[i].second.qpc * 1000.0 / (double)g_qpcFreq / nf;
+            std::string nm = ObjPathLower(v[i].first);
+            fprintf(f, "  %2zu. %6.3f ms/f (%6.1f calls/f) %s\n", i + 1, ms, (double)v[i].second.calls / nf, nm.c_str());
+        }
+        fprintf(f, "\n");
+    };
+
+    AcquireSRWLockExclusive(&g_cpuProfLock);
+    dumpPtrMap("COMP TICKS (UActorComponent)", g_cpuComp);
+    dumpPtrMap("ACTOR TICKS (AActor)", g_cpuAct);
+    dumpPtrMap("BP/UMG (ProcessLocalScriptFunction)", g_cpuBp);
+    {
+        std::vector<std::pair<uintptr_t, CpuAgg>> v(g_cpuSlate.begin(), g_cpuSlate.end());
+        std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second.qpc > b.second.qpc; });
+        double tot = 0; for (auto& x : v) tot += (double)x.second.qpc * 1000.0 / (double)g_qpcFreq;
+        fprintf(f, "--- SLATE PAINT (SWidget vtable RVA, total=%.2f ms/frame) ---\n", tot / nf);
+        for (size_t i = 0; i < std::min<size_t>(15, v.size()); ++i) {
+            double ms = (double)v[i].second.qpc * 1000.0 / (double)g_qpcFreq / nf;
+            uintptr_t rva = (v[i].first > g_exeBase) ? (v[i].first - g_exeBase) : v[i].first;
+            fprintf(f, "  %2zu. %6.3f ms/f (%6.1f calls/f) vtbl_rva=0x%08llX\n", i + 1, ms, (double)v[i].second.calls / nf, (unsigned long long)rva);
+        }
+    }
+    g_cpuComp.clear(); g_cpuAct.clear(); g_cpuBp.clear(); g_cpuSlate.clear();
+    ReleaseSRWLockExclusive(&g_cpuProfLock);
+    fclose(f);
+}
+
+// v3.3 Dynamic Camera-Moving Gate: tracks BP_CameraPuckPawn RootComponent translation
+// When camera is moving/panning (or within 300ms of movement), C_CameraComposerCoordinator runs at 100% native Hz (0ms)!
+// When camera is completely stationary, it drops to 66ms (15 Hz), saving ~2.1 ms/frame on Zen 2 with ZERO panning stutter!
+static std::atomic<int64_t> g_lastCamMoveQpc{0};
+static double g_prevCamX = 0.0, g_prevCamY = 0.0, g_prevCamZ = 0.0;
+static bool g_hasPrevCam = false;
+static const void* g_camCoordCls = nullptr;
+static const void* g_camPuckCls = nullptr;
+static const void* g_camMgrCls = nullptr;
+static const void* g_skelCls = nullptr;
+static const void* g_cursorCls = nullptr;
+static const void* g_sataMoveCls = nullptr;
+static int32_t g_cursorRootOff = -1;
+static double g_prevWCurX = 0.0, g_prevWCurY = 0.0, g_prevWCurZ = 0.0;
+static bool g_hasPrevWCur = false;
+static std::atomic<int64_t> g_lastWCurMoveQpc{0};
+static int32_t g_rootCompOff = -1;
+static int32_t g_attParOffGlobal = 200; // dynamically verified = 200 on SK_Brentaal_010
+
+static inline bool IsAnyCamKeyHeld() {
+    return (GetAsyncKeyState('W') & 0x8000) || (GetAsyncKeyState('A') & 0x8000) ||
+           (GetAsyncKeyState('S') & 0x8000) || (GetAsyncKeyState('D') & 0x8000) ||
+           (GetAsyncKeyState('Q') & 0x8000) || (GetAsyncKeyState('E') & 0x8000) ||
+           (GetAsyncKeyState(VK_UP) & 0x8000) || (GetAsyncKeyState(VK_DOWN) & 0x8000) ||
+           (GetAsyncKeyState(VK_LEFT) & 0x8000) || (GetAsyncKeyState(VK_RIGHT) & 0x8000) ||
+           (GetAsyncKeyState(VK_MBUTTON) & 0x8000) || (GetAsyncKeyState(VK_RBUTTON) & 0x8000);
+}
+
+// Disabled by default (0): never throttle unit movement or skeletal animations!
+static std::atomic<int32_t> g_idleAnimMs{0};
+static SRWLOCK g_statOwnerLock = SRWLOCK_INIT;
+static std::unordered_set<const void*> g_stationaryOwners;
+
+// v3.4 Stationary Cursor Gate
+static POINT g_prevCursorPt = {-99999, -99999};
+static std::atomic<int64_t> g_lastCursorMoveQpc{0};
+
+// v3.4 SceneCapture2D Rate Limiter (FScene::UpdateSceneCaptureContents @ 0x05C63A60, steal=21)
+using FnUpdateSceneCap = void(__fastcall*)(void* scene, void* capComp, void* renderBuilder);
+static FnUpdateSceneCap g_origUpdateSceneCap = nullptr;
+static std::atomic<int32_t> g_sceneCapMinMs{100}; // 10 Hz for UI 3D portraits/captures
+static std::atomic<uint64_t> g_scPass{0}, g_scSkip{0};
+static SRWLOCK g_scLock = SRWLOCK_INIT;
+static std::unordered_map<const void*, int64_t> g_scLastQpc;
+
+static void __fastcall Hook_UpdateSceneCap(void* scene, void* capComp, void* renderBuilder) {
+    int32_t minMs = g_sceneCapMinMs.load(std::memory_order_relaxed);
+    if (minMs > 0 && capComp) {
+        int64_t now = QpcNow();
+        int64_t minQpc = (g_qpcFreq * minMs) / 1000;
+        bool skip = false;
+        AcquireSRWLockExclusive(&g_scLock);
+        auto it = g_scLastQpc.find(capComp);
+        if (it != g_scLastQpc.end() && (now - it->second) < minQpc) {
+            skip = true;
+        } else {
+            g_scLastQpc[capComp] = now;
+        }
+        ReleaseSRWLockExclusive(&g_scLock);
+        if (skip) {
+            g_scSkip.fetch_add(1, std::memory_order_relaxed);
             return;
         }
+    }
+    g_scPass.fetch_add(1, std::memory_order_relaxed);
+    g_origUpdateSceneCap(scene, capComp, renderBuilder);
+}
+
+static bool SafeReadActorPos(const void* actor, int32_t rootOff, double& ox, double& oy, double& oz) {
+    if (!actor || rootOff < 0) return false;
+    __try {
+        const void* root = *reinterpret_cast<const void* const*>(reinterpret_cast<const uint8_t*>(actor) + rootOff);
+        if (!root || reinterpret_cast<uintptr_t>(root) < 0x100000) return false;
+        const double* tr = reinterpret_cast<const double*>(reinterpret_cast<const uint8_t*>(root) + 0x200);
+        ox = tr[0]; oy = tr[1]; oz = tr[2];
+        return std::isfinite(ox) && std::isfinite(oy) && std::isfinite(oz);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+static void __fastcall Hook_CompTick(void* self, float dt, int32_t tickType, void* myThread, void* graphEvent) {
+    void* target = const_cast<void*>(SafeReadPtr(self, 0x28));
+    bool prof = g_cpuProfArmed.load(std::memory_order_relaxed);
+    const void* cls = target ? SafeReadPtr(target, 0x10) : nullptr;
+    if (!g_optNoTickGov && target && cls) {
+        // NOTE: Do NOT throttle CharacterMovementComponent or USkeletalMeshComponent (tactical movement uses root/spline motion!)
         int32_t minMs = GetClassPolicyMs(cls);
         if (minMs < 0) {
             SafeSetCompTickEnabled(target, 0);
@@ -687,17 +912,74 @@ static void __fastcall Hook_CompTick(void* self, float dt, int32_t tickType, voi
                 g_nativeCooldowns.fetch_add(1, std::memory_order_relaxed);
             }
             g_ticksPassed.fetch_add(1, std::memory_order_relaxed);
+            int64_t t0 = prof ? QpcNow() : 0;
             g_origCompTick(self, dt, tickType, myThread, graphEvent);
+            if (prof && cls) RecordCpu(g_cpuComp, cls, QpcNow() - t0);
             return;
         }
     }
+    int64_t t0 = prof ? QpcNow() : 0;
     g_origCompTick(self, dt, tickType, myThread, graphEvent);
+    if (prof && cls) RecordCpu(g_cpuComp, cls, QpcNow() - t0);
 }
 
 static void __fastcall Hook_ActorTick(void* self, float dt, int32_t tickType, void* myThread, void* graphEvent) {
     const void* target = SafeReadPtr(self, 0x28);
+    if (target) {
+        const void* cls = SafeReadPtr(target, 0x10);
+        if (cls) {
+            // Track world-space cursor translation (works identically for Steam Deck thumbsticks, trackpad, AND mouse!)
+            if (cls == g_cursorCls || (!g_cursorCls && ObjPathLower(cls).find("abrunoworldspacecursor") != std::string::npos)) {
+                g_cursorCls = cls;
+                if (g_cursorRootOff < 0) {
+                    PropInfo rp = FindPropOffset(cls, "rootcomponent");
+                    if (rp.offset >= 0) {
+                        g_cursorRootOff = rp.offset;
+                        LogLine("[CURSOR] Resolved ABrunoWorldSpaceCursor::RootComponent offset=0x%X", g_cursorRootOff);
+                    }
+                }
+                double cx = 0, cy = 0, cz = 0;
+                if (SafeReadActorPos(target, g_cursorRootOff, cx, cy, cz)) {
+                    if (!g_hasPrevWCur || fabs(cx - g_prevWCurX) > 0.5 || fabs(cy - g_prevWCurY) > 0.5 || fabs(cz - g_prevWCurZ) > 0.5) {
+                        g_prevWCurX = cx; g_prevWCurY = cy; g_prevWCurZ = cz;
+                        g_hasPrevWCur = true;
+                        g_lastWCurMoveQpc.store(QpcNow(), std::memory_order_relaxed);
+                    }
+                }
+                // Always run ABrunoWorldSpaceCursor at 100% native Hz!
+                bool prof = g_cpuProfArmed.load(std::memory_order_relaxed);
+                int64_t t0 = prof ? QpcNow() : 0;
+                g_origActorTick(self, dt, tickType, myThread, graphEvent);
+                if (prof) RecordCpu(g_cpuAct, cls, QpcNow() - t0);
+                return;
+            }
+            // Smart World-Cursor-Dirty Cache for BP_SATA_Move (saves ~11 ms/frame when tile hasn't changed, 0ms latency when moving!)
+            if (!g_optNoTickGov && g_optSmartMoveCache.load(std::memory_order_relaxed) &&
+                (cls == g_sataMoveCls || (!g_sataMoveCls && ObjPathLower(cls).find("bp_sata_move") != std::string::npos))) {
+                g_sataMoveCls = cls;
+                int64_t now = QpcNow();
+                bool curDirty = !g_hasPrevWCur || (now - g_lastWCurMoveQpc.load(std::memory_order_relaxed)) < (g_qpcFreq * 200 / 1000);
+                if (!curDirty) {
+                    if (!ShouldRunDynamicTick(target, dt, 250)) return;
+                } else {
+                    FlushAccumDt(target, dt);
+                }
+                bool prof = g_cpuProfArmed.load(std::memory_order_relaxed);
+                int64_t t0 = prof ? QpcNow() : 0;
+                g_origActorTick(self, dt, tickType, myThread, graphEvent);
+                if (prof) RecordCpu(g_cpuAct, cls, QpcNow() - t0);
+                return;
+            }
+        }
+    }
     if (!ShouldRunTick(target, dt)) return;
+    bool prof = g_cpuProfArmed.load(std::memory_order_relaxed);
+    int64_t t0 = prof ? QpcNow() : 0;
     g_origActorTick(self, dt, tickType, myThread, graphEvent);
+    if (prof && target) {
+        const void* cls = SafeReadPtr(target, 0x10);
+        if (cls) RecordCpu(g_cpuAct, cls, QpcNow() - t0);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -727,14 +1009,9 @@ static int32_t ResolveBpFuncPolicyMs(const void* fn) {
     if (p.empty()) return 0;
     if (p.find("sm_unitreaction") != std::string::npos && p.find(":tick") != std::string::npos) return 50;
     if (p.find("sm_unitstance") != std::string::npos && p.find(":tick") != std::string::npos) return 50;
-    if (p.find("wbp_unitflag_v2") != std::string::npos && p.find(":tick") != std::string::npos) return 50;
-    if (p.find("wbp_unitnotifications") != std::string::npos && p.find(":tick") != std::string::npos) return 50;
-    if (p.find("wbp_hazardflag") != std::string::npos && p.find(":tick") != std::string::npos) return 50;
-    if (p.find("wbp_radialpanel") != std::string::npos && p.find(":tick") != std::string::npos) return 33;
-    if (p.find("wbp_overalluilayout") != std::string::npos && p.find(":tick") != std::string::npos) return 50;
-    if (p.find("char_brunobasecharacter") != std::string::npos && p.find("br_preanimupdate") != std::string::npos) return 33;
     if (p.find("bp_fx_cs_decal_base") != std::string::npos && p.find("updatefunc") != std::string::npos) return 50;
     if (p.find("bp_tacticalregionbox") != std::string::npos && p.find("setvisualelements") != std::string::npos) return 50;
+    if (p.find("c_cameraviewevaluator") != std::string::npos && (p.find("determine view validity") != std::string::npos || p.find("evaluateview") != std::string::npos)) return 100;
     return 0;
 }
 
@@ -779,7 +1056,13 @@ static void __fastcall Hook_BPFunc(void* Context, void* Stack, void* Result) {
             }
         }
     }
+    bool prof = g_cpuProfArmed.load(std::memory_order_relaxed);
+    int64_t t0 = prof ? QpcNow() : 0;
     g_origBpFunc(Context, Stack, Result);
+    if (prof && Stack) {
+        const void* fn = SafeReadPtr(Stack, 0x10);
+        if (fn) RecordCpu(g_cpuBp, fn, QpcNow() - t0);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -810,7 +1093,6 @@ static void ApplyNonUpscalingCVars(void* world) {
         L"r.ReflectionMethod 0",
         L"r.Lumen.Reflections.Allow 0",
         L"r.DistanceFieldAO 0",
-        L"r.SSR.Quality 0",
         L"r.SkyLight.RealTimeReflectionCapture 0",
         L"r.SkylightIntensityMultiplier 0.72",
         L"r.LightShaftQuality 0",
@@ -823,11 +1105,6 @@ static void ApplyNonUpscalingCVars(void* world) {
         L"r.Shadow.CSMCaching 1",
         L"r.Shadow.MaxNumPointShadowCacheUpdatesPerFrame 0",
         L"r.Shadow.MaxNumSpotShadowCacheUpdatesPerFrame 2",
-        L"r.Shadow.CSM.MaxCascades 1",
-        L"r.Shadow.MaxCSMResolution 512",
-        L"r.Shadow.MaxResolution 256",
-        L"r.Shadow.DistanceScale 0.45",
-        L"r.Shadow.RadiusThreshold 0.045",
         L"r.CapsuleShadows 1",
         L"r.CapsuleShadowsFullResolution 0",
         L"r.LightFunctionQuality 1",
@@ -844,12 +1121,7 @@ static void ApplyNonUpscalingCVars(void* world) {
         L"r.HologramCaptureCopyMainSceneDepthPrePass 1",
         L"r.HologramCaptureEnableFastClear 1",
         L"r.HologramCapture.BloomDownsample 4",
-        L"r.MaterialQualityLevel 0",
-        L"r.SSS.Scale 1",
-        L"r.SSS.SampleSet 0",
-        L"r.SSS.Quality 0",
-        L"r.SSS.HalfRes 1",
-        L"r.DetailMode 1",
+        L"r.DetailMode 2",
         L"r.SkinCache.Mode 0",
         L"r.SkinCache.DefaultBehavior 0",
         L"r.SceneColorFormat 3",
@@ -858,24 +1130,17 @@ static void ApplyNonUpscalingCVars(void* world) {
         L"r.SeparateTranslucencyScreenPercentage 100",
         L"r.TranslucentLightingVolume 0",
         L"r.TranslucencyLightingVolumeDim 16",
-        L"r.AmbientOcclusionLevels 1",
-        L"r.AmbientOcclusionMaxQuality 25",
-        L"r.AmbientOcclusion.Denoiser 0",
-        L"r.AmbientOcclusionRadiusScale 1.2",
-        L"r.AmbientOcclusionStaticFraction 0",
-        L"r.BloomQuality 1",
-        L"r.Bloom.ScreenPercentage 25",
+        L"r.UseClusteredDeferredShading 0",
         L"r.TemporalAA.Upsampling 1",
         L"r.TemporalAA.R11G11B10History 1",
-        L"r.TemporalAA.Quality 1",
         L"r.DepthOfFieldQuality 0",
         L"r.MotionBlurQuality 0",
         L"r.LensFlareQuality 0",
         L"r.SceneColorFringeQuality 0",
-        L"r.FidelityFX.FI.Enabled 0",
-        L"r.AMD.AntiLag2 0",
         L"r.Tonemapper.Sharpen 0.55",
         L"r.Tonemapper.Quality 2",
+        L"br.graphics.IsFSRAllowed 1",
+        L"br.graphics.IsFSRFGAllowed 1",
         L"Slate.EnableGlobalInvalidation 1",
         L"Slate.CopyBackbufferToSlatePostRenderTargets 1",
         L"Slate.EnableRetainedRendering 1",
@@ -885,33 +1150,16 @@ static void ApplyNonUpscalingCVars(void* world) {
         L"r.EarlyZPass 1",
         L"r.EarlyZPassMovable 0",
         L"r.HZBOcclusion 0",
-        L"r.AllowOcclusionQueries 1",
+        L"r.AllowOcclusionQueries 0",
         L"r.ParallelShadows 1",
         L"r.ParallelBasePass 1",
         L"r.ParallelTranslucency 1",
         L"r.RHICmdUseParallelAlgorithms 1",
-        L"r.Decal.FadeScreenSizeMult 2.0",
-        L"r.Decal.StencilSizeThreshold 0.03",
-        L"r.MinScreenRadiusForDepthPrepass 0.06",
-        L"r.MinScreenRadiusForLights 0.03",
-        L"r.ViewDistanceScale 0.55",
-        L"r.StaticMeshLODDistanceScale 3.0",
-        L"r.SkeletalMeshLODBias 1",
-        L"r.SkeletalMeshLODRadiusScale 0.45",
-        L"r.LandscapeLODDistributionScale 0.3",
-        L"foliage.DensityScale 0.2",
-        L"foliage.MinimumScreenSize 0.06",
-        L"grass.DensityScale 0.05",
-        L"r.Streaming.PoolSize 768",
         L"r.Streaming.MaxTempMemoryAllowed 128",
         L"r.Streaming.AmortizeCPUToGPUCopy 1",
         L"r.Streaming.MaxNumTexturesToStreamPerFrame 4",
-        L"r.Streaming.MipBias 0",
-        L"r.VT.PoolSizeScale 0.35",
         L"r.VT.MaxUploadsPerFrame 4",
         L"r.VT.MaxTilesProducedPerFrame 4",
-        L"r.MaxAnisotropy 4",
-        L"r.VT.MaxAnisotropy 4",
         L"gc.IncrementalBeginDestroyEnabled 1",
         L"gc.AllowParallelGC 1",
         L"gc.TimeLimit 2.0",
@@ -923,7 +1171,7 @@ static void ApplyNonUpscalingCVars(void* world) {
         L"r.ShaderPipelineCache.BatchTime 4",
         L"r.ShaderPipelineCache.BackgroundBatchTime 1",
         L"a.URO.Enable 1",
-        L"a.URO.ForceAnimRate 3",
+        L"a.URO.ForceAnimRate 0",
         L"a.URO.ForceInterpolation 1",
         L"a.ParallelAnimEvaluation 1",
         L"a.ParallelAnimUpdate 1",
@@ -931,9 +1179,9 @@ static void ApplyNonUpscalingCVars(void* world) {
         L"a.ParallelBlendPhysics 1",
         L"a.ParallelGDME 1",
         L"p.ClothPhysics 0",
-        L"fx.Niagara.QualityLevel 0",
-        L"r.EmitterSpawnRateScale 0.35",
-        L"r.ParticleLightQuality 0",
+        L"p.ChaosCloth.Enable 0",
+        L"a.AnimNode.RigidBody.Enable 0",
+        L"p.Chaos.Solver.Iterations 1",
         L"br.graphics.EnableCutdownObjectHiding 1",
         L"br.ObjectHiding.EventDrivenClean 1",
         L"br.ObjHiding.SkipFloorFiltering 1",
@@ -954,6 +1202,9 @@ static void ApplyNonUpscalingCVars(void* world) {
         L"br.graphics.VTWatermarkTelemetryEnabled 0",
     };
     for (auto c : kCvars) ExecCvar(world, c);
+    wchar_t fgAsync[64];
+    swprintf_s(fgAsync, L"r.FidelityFX.FI.AllowAsyncWorkloads %d", g_optFsr3Async.load(std::memory_order_relaxed) ? 1 : 0);
+    ExecCvar(world, fgAsync);
 }
 
 static bool ReadUObjSlot(int32_t idx, void*& outObj, int32_t& outFlags) {
@@ -981,6 +1232,14 @@ static bool SafeReadFTransform(const void* comp, FTransform64& out) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+
+static bool SafeWriteU8(void* obj, int32_t off, uint8_t val) {
+    if (!obj || off < 0) return false;
+    __try {
+        *(static_cast<uint8_t*>(obj) + off) = val;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
 static void SafeSetBoolProp(void* obj, const PropInfo& pi, bool val) {
@@ -1049,6 +1308,10 @@ static bool SafeReadLightSh(void* l, int32_t radOff, uint8_t* castSh, float* rad
         if (radOff >= 0) *rad = *reinterpret_cast<const float*>(static_cast<const uint8_t*>(l) + radOff);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+static bool SafeSceneSetVis(void* obj, uint8_t vis) {
+    if (!obj || !g_sceneSetVis) return false;
+    __try { g_sceneSetVis(obj, vis, 0); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 static bool SafeTrimLight(void* l) {
     __try { if (g_lightSetCastSh) g_lightSetCastSh(l, 0); return true; }
@@ -1139,7 +1402,7 @@ static void RunNativeMapOptimizePass(void* world, const std::string& wnameLow, i
     static const void* s_rcCls = nullptr;
     static const void* s_skCls = nullptr;
     static const void* s_smCls = nullptr;
-    static PropInfo s_skyBlack, s_skyCol, s_lightRad, s_skUro, s_mob, s_attPar;
+    static PropInfo s_skyBlack, s_skyCol, s_lightRad, s_skUro, s_skVisTick, s_mob, s_attPar;
     static bool s_propsInit = false;
 
     std::vector<void*> skies, lights, skels, smcs;
@@ -1183,6 +1446,7 @@ static void RunNativeMapOptimizePass(void* world, const std::string& wnameLow, i
         s_skyCol = FindPropOffset(s_skyCls, "lowerhemispherecolor");
         if (s_ptCls) s_lightRad = FindPropOffset(s_ptCls, "attenuationradius");
         s_skUro = FindPropOffset(s_skCls, "benableupdaterateoptimizations");
+        s_skVisTick = FindPropOffset(s_skCls, "visibilitybasedanimtickoption");
         s_mob = FindPropOffset(s_smCls, "mobility");
         s_attPar = FindPropOffset(s_smCls, "attachparent");
         if (g_cmcCls) {
@@ -1190,8 +1454,8 @@ static void RunNativeMapOptimizePass(void* world, const std::string& wnameLow, i
             g_cmcAcc = FindPropOffset(g_cmcCls, "acceleration");
         }
         s_propsInit = true;
-        LogLine("[PROPS] skyBlack=%d skyCol=%d lightRad=%d skUro=%d mob=%d attPar=%d cmcVel=%d cmcAcc=%d",
-                s_skyBlack.offset, s_skyCol.offset, s_lightRad.offset, s_skUro.offset, s_mob.offset, s_attPar.offset, g_cmcVel.offset, g_cmcAcc.offset);
+        LogLine("[PROPS] skyBlack=%d skyCol=%d lightRad=%d skUro=%d skVis=%d mob=%d attPar=%d cmcVel=%d cmcAcc=%d",
+                s_skyBlack.offset, s_skyCol.offset, s_lightRad.offset, s_skUro.offset, s_skVisTick.offset, s_mob.offset, s_attPar.offset, g_cmcVel.offset, g_cmcAcc.offset);
     }
 
     int skyCnt = 0;
@@ -1215,7 +1479,9 @@ static void RunNativeMapOptimizePass(void* world, const std::string& wnameLow, i
     }
 
     float radCut = isHub ? 350.0f : 1200.0f;
-    int shTrim = 0;
+    int32_t cullMode = g_optLocalLightCull.load(std::memory_order_relaxed);
+    float cullRad = isHub ? 0.0f : ((cullMode == 1) ? 600.0f : ((cullMode == 2) ? 1200.0f : 0.0f));
+    int shTrim = 0, lCull = 0;
     for (void* l : lights) {
         std::string lp = ObjPathLower(l);
         if (lp.empty() || lp.find("default__") != std::string::npos) continue;
@@ -1227,15 +1493,25 @@ static void RunNativeMapOptimizePass(void* world, const std::string& wnameLow, i
         float rad = 1000.0f;
         if (!SafeReadLightSh(l, s_lightRad.offset, &castSh, &rad)) continue;
         if (castSh && rad < radCut && SafeTrimLight(l)) shTrim++;
+        if (cullRad > 0.0f && rad > 1.0f && rad < cullRad) {
+            if (g_sceneSetVis) { SafeSceneSetVis(l, 0); lCull++; }
+        }
     }
 
-    int skCnt = 0;
-    if (s_skUro.offset >= 0) {
+    int skCnt = 0, skVisCnt = 0;
+    if (s_skUro.offset >= 0 || s_skVisTick.offset >= 0) {
         for (void* sk : skels) {
             std::string op = ObjPathLower(sk);
             if (op.find("default__") != std::string::npos) continue;
-            SafeSetBoolProp(sk, s_skUro, true);
-            skCnt++;
+            if (s_skUro.offset >= 0) {
+                SafeSetBoolProp(sk, s_skUro, true);
+                skCnt++;
+            }
+            // Offscreen skeletal mesh animation culling (OnlyTickPoseWhenRendered = 3) for non-hero/non-cinematic meshes
+            if (s_skVisTick.offset >= 0 && op.find("hero") == std::string::npos && op.find("hawk") == std::string::npos &&
+                op.find("cinematic") == std::string::npos && op.find("portrait") == std::string::npos) {
+                if (SafeWriteU8(sk, s_skVisTick.offset, 3)) skVisCnt++;
+            }
         }
     }
 
@@ -1272,6 +1548,7 @@ static void RunNativeMapOptimizePass(void* world, const std::string& wnameLow, i
     // Upgrade A: Expanded Spatial ISM Batcher (48m cells, OverrideMaterials, safe plain StaticMeshActor Movable)
     int ismBuckets = 0, ismComps = 0, ismSaved = 0;
     int eligibleSmc = 0, bucketsGe4 = 0, ovBatched = 0, movBatched = 0;
+    int rejVis = 0, rejMob = 0, rejTok = 0, rejPath = 0, rejScale = 0;
     bool hasIsmcCls = false;
     if (!g_optNoIsm && !isHub && g_ismcGetCls && g_staticConstruct && g_smcSetMesh && g_primSetColl && g_regComp && g_ismcAddInst && g_sceneSetVis) {
         static const char* const kSkipTokens[] = {
@@ -1289,8 +1566,8 @@ static void RunNativeMapOptimizePass(void* world, const std::string& wnameLow, i
             void* owner = nullptr;
             double sphereRad = 0.0;
             void* attParent = nullptr;
-            if (!SafeReadSmcMeta(sm, s_mob.offset, s_attPar.offset, &vis, &castSh, &mesh, &ovNum, ovMats, &owner, &mob, &sphereRad, &attParent)) continue;
-            if (!vis || !mesh || !owner || ovNum < 0 || ovNum > 8) continue;
+            if (!SafeReadSmcMeta(sm, s_mob.offset, s_attPar.offset, &vis, &castSh, &mesh, &ovNum, ovMats, &owner, &mob, &sphereRad, &attParent)) { rejVis++; continue; }
+            if (!vis || !mesh || !owner || ovNum < 0 || ovNum > 8) { rejVis++; continue; }
 
             bool mobOk = (mob == 0 || mob == 1);
             bool isMovSma = false;
@@ -1301,14 +1578,14 @@ static void RunNativeMapOptimizePass(void* world, const std::string& wnameLow, i
                     isMovSma = true;
                 }
             }
-            if (!mobOk) continue;
+            if (!mobOk) { rejMob++; continue; }
 
             std::string op = ObjPathLower(owner);
-            if (op.empty() || ContainsAny(op, kSkipTokens, sizeof(kSkipTokens)/sizeof(kSkipTokens[0]))) continue;
-            if (op.find("/temp/") == std::string::npos && op.find("/game/game/maps/") == std::string::npos) continue;
+            if (op.empty() || ContainsAny(op, kSkipTokens, sizeof(kSkipTokens)/sizeof(kSkipTokens[0]))) { rejTok++; continue; }
+            if (op.find("/temp/") == std::string::npos && op.find("/game/game/maps/") == std::string::npos) { rejPath++; continue; }
 
             FTransform64 xf;
-            if (!SafeReadFTransform(sm, xf)) continue;
+            if (!SafeReadFTransform(sm, xf)) { rejScale++; continue; }
             double tx = 0.0, ty = 0.0, sx = 1.0, sy = 1.0, sz = 1.0;
             memcpy(&tx, xf.raw + 0x20, sizeof(double));
             memcpy(&ty, xf.raw + 0x28, sizeof(double));
@@ -1317,10 +1594,10 @@ static void RunNativeMapOptimizePass(void* world, const std::string& wnameLow, i
             memcpy(&sz, xf.raw + 0x50, sizeof(double));
             if (!std::isfinite(tx) || !std::isfinite(ty) ||
                 !std::isfinite(sx) || !std::isfinite(sy) || !std::isfinite(sz) ||
-                (sx * sy * sz) <= 0.0001) continue;
+                (sx * sy * sz) <= 0.0001) { rejScale++; continue; }
 
-            int32_t cellX = static_cast<int32_t>(std::floor(tx / 4800.0));
-            int32_t cellY = static_cast<int32_t>(std::floor(ty / 4800.0));
+            int32_t cellX = static_cast<int32_t>(std::floor(tx / 9600.0));
+            int32_t cellY = static_cast<int32_t>(std::floor(ty / 9600.0));
             uint64_t mHash = (ovNum > 0) ? HashOverrideMats(ovMats, ovNum) : 0ULL;
             eligibleSmc++;
             if (ovNum > 0) ovBatched++;
@@ -1334,7 +1611,7 @@ static void RunNativeMapOptimizePass(void* world, const std::string& wnameLow, i
         }
 
         for (auto& kv : buckets) {
-            if (kv.second.comps.size() >= 4) bucketsGe4++;
+            if (kv.second.comps.size() >= 2) bucketsGe4++;
         }
 
         void* ismcCls = SafeGetIsmcCls();
@@ -1343,7 +1620,7 @@ static void RunNativeMapOptimizePass(void* world, const std::string& wnameLow, i
             for (auto& kv : buckets) {
                 auto& bd = kv.second;
                 auto& list = bd.comps;
-                if (list.size() < 4) continue;
+                if (list.size() < 2) continue;
                 void* hostOwner = const_cast<void*>(SafeReadPtr(list[0], 0xA0));
                 if (!hostOwner) continue;
 
@@ -1372,10 +1649,684 @@ static void RunNativeMapOptimizePass(void* world, const std::string& wnameLow, i
         }
     }
 
-    LogLine("[OPT Pass%d %s] sky=%d shTrim=%d smShPrune=%d skelURO=%d smc=%d elig=%d (ov=%d mov=%d) b4=%d cls=%d ism=%d comps->%d buckets (-%d draws!)",
-            passIdx, isHub ? "HUB" : "MISSION", skyCnt, shTrim, smShPrune, skCnt,
-            (int)smcs.size(), eligibleSmc, ovBatched, movBatched, bucketsGe4, hasIsmcCls ? 1 : 0,
+    LogLine("[OPT Pass%d %s] sky=%d shTrim=%d lCull=%d smShPrune=%d skelURO=%d smc=%d elig=%d (ov=%d mov=%d) rej(vis=%d mob=%d tok=%d path=%d sc=%d) b4=%d cls=%d ism=%d comps->%d buckets (-%d draws!)",
+            passIdx, isHub ? "HUB" : "MISSION", skyCnt, shTrim, lCull, smShPrune, skCnt,
+            (int)smcs.size(), eligibleSmc, ovBatched, movBatched,
+            rejVis, rejMob, rejTok, rejPath, rejScale,
+            bucketsGe4, hasIsmcCls ? 1 : 0,
             ismComps, ismBuckets, ismSaved);
+}
+
+// ---------------------------------------------------------------------------
+// 4. v3.4 Persistent INI (SWZC_DeckNative.ini) + Native BitReactor Graphics
+//    Menu Injection (Option 2) + Native FSR 3.1 FrameGen Hooks & Diagnostics
+// ---------------------------------------------------------------------------
+using FnFMemMalloc = void* (__fastcall*)(size_t Count, uint32_t Alignment);
+using FnFMemRealloc = void* (__fastcall*)(void* Orig, size_t Count, uint32_t Alignment);
+using FnFTextFromStr = void* (__fastcall*)(void* OutFText, const wchar_t* Str);
+using FnFTextAssign = void* (__fastcall*)(void* DstFText, const void* SrcFText);
+using FnFNameCtor = void (__fastcall*)(uint64_t* OutFName, const wchar_t* Str, int32_t FindType);
+using FnStaticDupObj = void* (__fastcall*)(const void* Src, void* DestOuter, uint64_t DestName, uint32_t FlagMask, void* DestClass, int32_t DupMode, uint32_t InternalFlagsMask);
+using FnFUObjSetFlags = void (__fastcall*)(FUObjectItem* Item, int32_t Flags);
+using FnAllocSerial = int32_t (__fastcall*)(void* Unused, int32_t ObjIndex);
+using FnFindFrag = void* (__fastcall*)(const void* Def, uint8_t bExact);
+using FnGetNestedFrag = void* (__fastcall*)(const void* Def);
+using FnOptionsVMGetFrag = void* (__fastcall*)(const void* VM);
+using FnOptionsVMChanged = void (__fastcall*)(void* VM, const void* AssetId, const FString* OldV, const FString* NewV);
+using FnOptionsVMRefresh = void (__fastcall*)(void* VM);
+using FnFragSetValue = uint8_t (__fastcall*)(const void* Self, const FString* NewVal);
+using FnFragGetStr = uint8_t (__fastcall*)(const void* Self, FString* OutVal);
+using FnFragApply = uint8_t (__fastcall*)(const void* Self);
+using FnFragGetVis = uint8_t (__fastcall*)(const void* Self);
+using FnSetFrameGen = void (__fastcall*)(void* Self, const uint8_t* pMode);
+using FnFFXCreateCustomPresent = void* (__fastcall*)(void* Self, void* Backend, uint32_t Flags, uint64_t RenderSize, uint64_t DisplaySize, void* P5, void* P6, int32_t Fmt, int32_t Api);
+using FnFFXCreateSwapChainForHwnd = HRESULT (__fastcall*)(void* Self, void* pDevice, HWND hWnd, const void* pDesc, const void* pFsDesc, void* pOutput, void** ppSwapChain);
+using FnFFXInterpFrame = void (__fastcall*)(void* Self, void* GraphBuilder);
+using FnFFXInterpView = uint8_t (__fastcall*)(void* Self, void* GraphBuilder, void* CustomPresent, const void* SceneView, const void* ViewData, void* Tex1, void* Tex2, void* Tex3, uint32_t ViewIdx);
+
+static FnFMemMalloc g_ueMalloc = nullptr;
+static FnFMemRealloc g_ueRealloc = nullptr;
+static FnFTextFromStr g_ftextFromStr = nullptr;
+static FnFTextAssign g_ftextAssign = nullptr;
+static FnFNameCtor g_fnameCtor = nullptr;
+static FnStaticDupObj g_staticDupObj = nullptr;
+static FnFUObjSetFlags g_fuobjSetFlags = nullptr;
+static FnAllocSerial g_allocSerial = nullptr;
+static FnFindFrag g_findUiFrag = nullptr;
+static FnFindFrag g_findOptFrag = nullptr;
+static FnGetNestedFrag g_getNestedFrag = nullptr;
+static FnOptionsVMGetFrag g_vmGetOptFrag = nullptr;
+static FnOptionsVMChanged g_vmValueChanged = nullptr;
+
+static FnFragSetValue g_origFragSetVal = nullptr;
+static FnFragGetStr g_origFragGetCur = nullptr;
+static FnFragApply g_origFragApply = nullptr;
+static FnFragGetStr g_origFragGetDef = nullptr;
+static FnFragGetVis g_origFragGetVis = nullptr;
+static FnOptionsVMRefresh g_origOptionsVMRefresh = nullptr;
+static FnSetFrameGen g_origSetFrameGen = nullptr;
+static FnFFXCreateCustomPresent g_origCreateCustomPresent = nullptr;
+static FnFFXCreateSwapChainForHwnd g_origCreateSwapChainForHwnd = nullptr;
+static FnFFXInterpFrame g_origInterpFrame = nullptr;
+static FnFFXInterpView g_origInterpView = nullptr;
+
+struct DeckOptionChoice {
+    const wchar_t* display;
+    const wchar_t* desc;
+    const wchar_t* value;
+};
+
+struct DeckSettingSpec {
+    int32_t id;
+    const wchar_t* assetName;
+    const wchar_t* iniKey;
+    const wchar_t* title;
+    const wchar_t* desc;
+    const wchar_t* defaultVal;
+    const DeckOptionChoice* choices;
+    int32_t numChoices;
+};
+
+static const DeckOptionChoice kOptsVrs[] = {
+    {L"Off",          L"Full 1x1 native shading everywhere (sharpest, honest default).", L"0"},
+    {L"Lighting 2x2", L"Variable Rate Shading 2x2 on lighting/decal passes only.",       L"1"},
+    {L"Hybrid",       L"2x1 BasePass + 2x2 lighting (excludes hologram capture).",       L"4"},
+};
+static const DeckOptionChoice kOptsLightCull[] = {
+    {L"Off",        L"Keep all local lights visible (shadow trim only).",                L"0"},
+    {L"Balanced",   L"Cull tiny non-hero fill lights (<600 cm radius).",                 L"1"},
+    {L"Aggressive", L"Cull small non-hero local lights (<1200 cm radius).",              L"2"},
+};
+static const DeckOptionChoice kOptsBoolOnOff[] = {
+    {L"Off", L"Disabled.", L"0"},
+    {L"On",  L"Enabled.",  L"1"},
+};
+static const DeckOptionChoice kOptsPortraitHz[] = {
+    {L"10 Hz",  L"Limit 3D UI portrait/capture updates to 10 Hz (recommended).",         L"100"},
+    {L"20 Hz",  L"Limit 3D UI portrait/capture updates to 20 Hz.",                       L"50"},
+    {L"Native", L"Update 3D UI captures every frame (higher GPU/CPU cost).",             L"0"},
+};
+static const DeckOptionChoice kOptsFsr3Async[] = {
+    {L"Sync (Off)",  L"Synchronous FSR 3.1 Frame Gen (safer on RDNA 2 / vkd3d-proton).", L"0"},
+    {L"Async (On)",  L"Enable async compute workloads for FSR 3.1 Frame Gen.",           L"1"},
+};
+
+static const DeckSettingSpec kDeckSettings[] = {
+    {0, L"US_Deck_VRS",         L"DX12VRSMode",          L"DX12 Variable Rate Shading",
+     L"Hardware Tier-2 VRS shading rate override (live). Off = honest native shading.", L"0", kOptsVrs, 3},
+    {1, L"US_Deck_LightCull",   L"LocalLightCull",       L"Local Light Culling",
+     L"Cull tiny non-hero local fill lights to recover GPU time (live).", L"0", kOptsLightCull, 3},
+    {2, L"US_Deck_MoveCache",   L"SmartMoveCache",       L"Smart Move-Path Cache",
+     L"Cache tactical movement pathing while cursor tile is unchanged (0ms when moving).", L"1", kOptsBoolOnOff, 2},
+    {3, L"US_Deck_PortraitHz",  L"PortraitCapMs",        L"Portrait Capture Limit",
+     L"Rate-limit 3D UI portrait/scene captures (live).", L"100", kOptsPortraitHz, 3},
+    {4, L"US_Deck_MatSplit",    L"MaterialSplit",        L"Hero/World Material Split",
+     L"Keep hero/weapon/hologram materials Medium while world props use Low.", L"1", kOptsBoolOnOff, 2},
+    {5, L"US_Deck_ISM",         L"ISMBatching",          L"Spatial ISM Batching",
+     L"Batch repeated static props to cut draw calls (applies on next map load).", L"1", kOptsBoolOnOff, 2},
+    {6, L"US_Deck_ShadowPrune", L"SmallPropShadowPrune", L"Small-Prop Shadow Pruning",
+     L"Drop shadows on tiny clutter (<220 cm); applies on next map load.", L"1", kOptsBoolOnOff, 2},
+    {7, L"US_Deck_FSR3Async",   L"FSR3AsyncCompute",     L"FSR 3.1 FG Async Compute",
+     L"Toggle r.FidelityFX.FI.AllowAsyncWorkloads for native FSR 3.1 Frame Gen (live).", L"0", kOptsFsr3Async, 2},
+};
+static constexpr int32_t kNumDeckSettings = sizeof(kDeckSettings) / sizeof(kDeckSettings[0]);
+
+static int32_t ReadIniInt(const wchar_t* key, int32_t defVal) {
+    if (!g_iniPath[0]) return defVal;
+    return static_cast<int32_t>(GetPrivateProfileIntW(L"DeckNative", key, defVal, g_iniPath));
+}
+static void WriteIniInt(const wchar_t* key, int32_t val) {
+    if (!g_iniPath[0]) return;
+    wchar_t buf[32];
+    swprintf_s(buf, L"%d", val);
+    WritePrivateProfileStringW(L"DeckNative", key, buf, g_iniPath);
+}
+
+static void LoadDeckIni() {
+    GpuProf::g_dx12VrsMode.store(ReadIniInt(L"DX12VRSMode", 0), std::memory_order_relaxed);
+    g_optLocalLightCull.store(ReadIniInt(L"LocalLightCull", 0), std::memory_order_relaxed);
+    g_optSmartMoveCache.store(ReadIniInt(L"SmartMoveCache", 1) != 0, std::memory_order_relaxed);
+    g_sceneCapMinMs.store(ReadIniInt(L"PortraitCapMs", 100), std::memory_order_relaxed);
+    g_optMatSplit.store(ReadIniInt(L"MaterialSplit", 1) != 0, std::memory_order_relaxed);
+    if (!EnvFlagOn("SWZC_NO_ISM")) g_optNoIsm = (ReadIniInt(L"ISMBatching", 1) == 0);
+    if (!EnvFlagOn("SWZC_NO_SHPRUNE")) g_optNoShPrune = (ReadIniInt(L"SmallPropShadowPrune", 1) == 0);
+    g_optFsr3Async.store(ReadIniInt(L"FSR3AsyncCompute", 0) != 0 ? 1 : 0, std::memory_order_relaxed);
+    LogLine("[INI] vrs=%d lightCull=%d moveCache=%d portraitMs=%d matSplit=%d ism=%d shPrune=%d fsr3Async=%d",
+            GpuProf::g_dx12VrsMode.load(), g_optLocalLightCull.load(),
+            g_optSmartMoveCache.load()?1:0, g_sceneCapMinMs.load(),
+            g_optMatSplit.load()?1:0, g_optNoIsm?0:1, g_optNoShPrune?0:1,
+            g_optFsr3Async.load());
+}
+
+static int32_t GetDeckSettingInt(int32_t id) {
+    switch (id) {
+        case 0: return GpuProf::g_dx12VrsMode.load(std::memory_order_relaxed);
+        case 1: return g_optLocalLightCull.load(std::memory_order_relaxed);
+        case 2: return g_optSmartMoveCache.load(std::memory_order_relaxed) ? 1 : 0;
+        case 3: return g_sceneCapMinMs.load(std::memory_order_relaxed);
+        case 4: return g_optMatSplit.load(std::memory_order_relaxed) ? 1 : 0;
+        case 5: return g_optNoIsm ? 0 : 1;
+        case 6: return g_optNoShPrune ? 0 : 1;
+        case 7: return g_optFsr3Async.load(std::memory_order_relaxed) ? 1 : 0;
+        default: return 0;
+    }
+}
+
+static void ApplyLocalLightCullLive(int32_t mode) {
+    if (!g_lastWorld || !g_objObjects || !g_objObjects->Objects || !g_sceneSetVis) return;
+    std::string wn = ObjPathLower(g_lastWorld);
+    bool isHub = (wn.find("hub_root") != std::string::npos);
+    float cullRad = isHub ? 0.0f : ((mode == 1) ? 600.0f : ((mode == 2) ? 1200.0f : 0.0f));
+    int32_t numObjs = 0;
+    if (!SafeReadNumObjs(&numObjs) || numObjs <= 0 || numObjs > 2000000) return;
+    const void* ptCls = nullptr;
+    int32_t radOff = -1;
+    std::unordered_map<const void*, bool> clsIsLight;
+    int changed = 0;
+    for (int32_t i = 0; i < numObjs; ++i) {
+        void* obj = nullptr; int32_t flags = 0;
+        if (!ReadUObjSlot(i, obj, flags)) continue;
+        if (flags & (0x04000000 | 0x08000000 | 0x20000000)) continue;
+        const void* cls = SafeReadPtr(obj, 0x10);
+        if (!cls) continue;
+        auto it = clsIsLight.find(cls);
+        bool isL = false;
+        if (it != clsIsLight.end()) isL = it->second;
+        else {
+            std::string cp = ObjPathLower(cls);
+            if (cp == "/script/engine.pointlightcomponent") { ptCls = cls; isL = true; }
+            else if (cp == "/script/engine.spotlightcomponent" || cp == "/script/engine.rectlightcomponent") isL = true;
+            clsIsLight.emplace(cls, isL);
+        }
+        if (!isL) continue;
+        if (radOff < 0 && ptCls) radOff = FindPropOffset(ptCls, "attenuationradius").offset;
+        std::string lp = ObjPathLower(obj);
+        if (lp.empty() || lp.find("default__") != std::string::npos) continue;
+        if (lp.find("char") != std::string::npos || lp.find("hero") != std::string::npos ||
+            lp.find("key") != std::string::npos || lp.find("rim") != std::string::npos ||
+            lp.find("hawk") != std::string::npos || lp.find("holo") != std::string::npos ||
+            lp.find("portrait") != std::string::npos || lp.find("custom") != std::string::npos) continue;
+        uint8_t cs = 0; float rad = 1000.0f;
+        if (!SafeReadLightSh(obj, radOff, &cs, &rad)) continue;
+        bool hide = (cullRad > 0.0f && rad > 1.0f && rad < cullRad);
+        if (SafeSceneSetVis(obj, hide ? 0 : 1)) changed++;
+    }
+    LogLine("[MENU] Live LocalLightCull=%d (rad<%.0f) updated=%d lights", mode, cullRad, changed);
+}
+
+static void SetDeckSettingInt(int32_t id, int32_t val) {
+    if (id < 0 || id >= kNumDeckSettings) return;
+    WriteIniInt(kDeckSettings[id].iniKey, val);
+    switch (id) {
+        case 0: GpuProf::g_dx12VrsMode.store(val, std::memory_order_relaxed); break;
+        case 1:
+            g_optLocalLightCull.store(val, std::memory_order_relaxed);
+            ApplyLocalLightCullLive(val);
+            break;
+        case 2: g_optSmartMoveCache.store(val != 0, std::memory_order_relaxed); break;
+        case 3: g_sceneCapMinMs.store(val, std::memory_order_relaxed); break;
+        case 4:
+            g_optMatSplit.store(val != 0, std::memory_order_relaxed);
+            AcquireSRWLockExclusive(&g_matLock);
+            g_matCache.clear();
+            ReleaseSRWLockExclusive(&g_matLock);
+            break;
+        case 5: g_optNoIsm = (val == 0); break;
+        case 6: g_optNoShPrune = (val == 0); break;
+        case 7:
+            g_optFsr3Async.store(val != 0 ? 1 : 0, std::memory_order_relaxed);
+            if (g_lastWorld) {
+                ExecCvar(g_lastWorld, val ? L"r.FidelityFX.FI.AllowAsyncWorkloads 1" : L"r.FidelityFX.FI.AllowAsyncWorkloads 0");
+            }
+            break;
+    }
+    LogLine("[MENU] Set %ls = %d", kDeckSettings[id].iniKey, val);
+}
+
+struct WeakVmRef { void* vm = nullptr; int32_t idx = -1; int32_t serial = 0; };
+static SRWLOCK g_deckMenuLock = SRWLOCK_INIT;
+static std::unordered_map<const void*, int32_t> g_deckFrags;
+static std::unordered_map<const void*, WeakVmRef> g_fragToVm;
+static bool g_deckMenuInjected = false;
+static int64_t g_lastMenuTryQpc = 0;
+
+static void* SafeUeMalloc(size_t sz, uint32_t align) {
+    __try { return g_ueMalloc(sz, align); } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
+static void* SafeFindUiFrag(const void* def) {
+    if (!def || !g_findUiFrag) return nullptr;
+    __try { return g_findUiFrag(def, 0); } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
+static void* SafeFindOptFrag(const void* def) {
+    if (!def || !g_findOptFrag) return nullptr;
+    __try { return g_findOptFrag(def, 0); } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
+static void* SafeGetNestedFrag(const void* def) {
+    if (!def || !g_getNestedFrag) return nullptr;
+    __try { return g_getNestedFrag(def); } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
+static void* SafeUeRealloc(void* orig, size_t sz, uint32_t align) {
+    __try { return g_ueRealloc(orig, sz, align); } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
+static bool SafeSetFStringUe(FString* dst, const wchar_t* src) {
+    if (!dst || !g_ueMalloc || !g_ueFree) return false;
+    __try {
+        if (dst->Data) { g_ueFree(dst->Data); dst->Data = nullptr; dst->Num = 0; dst->Max = 0; }
+        if (!src) return true;
+        size_t len = wcslen(src);
+        int32_t num = static_cast<int32_t>(len + 1);
+        wchar_t* mem = static_cast<wchar_t*>(g_ueMalloc(static_cast<size_t>(num) * sizeof(wchar_t), 8));
+        if (!mem) return false;
+        memcpy(mem, src, static_cast<size_t>(num) * sizeof(wchar_t));
+        dst->Data = mem;
+        dst->Num = num;
+        dst->Max = num;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+static bool SafeInitFTextUe(void* dstFText, const wchar_t* src) {
+    if (!dstFText || !g_ftextFromStr) return false;
+    __try {
+        g_ftextFromStr(dstFText, src ? src : L"");
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+static bool SafeAssignFTextUe(void* dstFText, const wchar_t* src) {
+    if (!dstFText || !g_ftextFromStr || !g_ftextAssign) return false;
+    __try {
+        uint8_t tmp[16] = {};
+        g_ftextFromStr(tmp, src ? src : L"");
+        g_ftextAssign(dstFText, tmp);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+static int32_t SafeGetObjIndex(const void* obj) {
+    __try { return *reinterpret_cast<const int32_t*>(static_cast<const uint8_t*>(obj) + 0x0C); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+static FUObjectItem* SafeGetObjItem(int32_t idx) {
+    if (idx < 0 || !g_objObjects || !g_objObjects->Objects) return nullptr;
+    __try {
+        if (idx >= g_objObjects->MaxElements) return nullptr;
+        int32_t ci = idx >> 16, wi = idx & 0xFFFF;
+        if (ci < 0 || ci >= g_objObjects->NumChunks) return nullptr;
+        FUObjectItem* chunk = g_objObjects->Objects[ci];
+        return chunk ? &chunk[wi] : nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
+static bool SafeRootUObject(void* obj) {
+    if (!obj || !g_fuobjSetFlags) return false;
+    int32_t idx = SafeGetObjIndex(obj);
+    FUObjectItem* item = SafeGetObjItem(idx);
+    if (!item) return false;
+    __try {
+        if (item->Object != obj) return false;
+        g_fuobjSetFlags(item, 0x40000000); // EInternalObjectFlags::RootSet (registers in RootObjects!)
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+static void* SafeDupObj(const void* src, void* outer, const wchar_t* name) {
+    if (!src || !outer || !g_staticDupObj || !g_fnameCtor) return nullptr;
+    __try {
+        uint64_t fn = 0;
+        g_fnameCtor(&fn, name, 1); // FNAME_Add
+        return g_staticDupObj(src, outer, fn, 0, nullptr, 0, 0);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
+static bool SafeAppendSoftObjPtr(void* nestedFrag, void* targetDef) {
+    if (!nestedFrag || !targetDef || !g_ueRealloc || !g_allocSerial || !g_fnameCtor) return false;
+    __try {
+        auto p = static_cast<uint8_t*>(nestedFrag);
+        void* oldData = *reinterpret_cast<void**>(p + 0x28);
+        int32_t oldNum = *reinterpret_cast<int32_t*>(p + 0x30);
+        if (oldNum < 0 || oldNum > 512) return false;
+        int32_t newNum = oldNum + 1;
+        uint8_t* newData = static_cast<uint8_t*>(g_ueRealloc(oldData, static_cast<size_t>(newNum) * 40, 8));
+        if (!newData) return false;
+        uint8_t* elem = newData + static_cast<size_t>(oldNum) * 40;
+        memset(elem, 0, 40);
+        int32_t idx = *reinterpret_cast<const int32_t*>(static_cast<const uint8_t*>(targetDef) + 0x0C);
+        int32_t serial = g_allocSerial(nullptr, idx);
+        uint64_t pkgName = 0;
+        g_fnameCtor(&pkgName, L"/Engine/Transient", 1);
+        *reinterpret_cast<int32_t*>(elem + 0x00) = idx;
+        *reinterpret_cast<int32_t*>(elem + 0x04) = serial;
+        *reinterpret_cast<uint64_t*>(elem + 0x08) = pkgName;
+        *reinterpret_cast<void**>(p + 0x28) = newData;
+        *reinterpret_cast<int32_t*>(p + 0x30) = newNum;
+        *reinterpret_cast<int32_t*>(p + 0x34) = newNum;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+static bool SafeSetFragments2(void* def, void* f0, void* f1) {
+    if (!def || !f0 || !f1 || !g_ueMalloc) return false;
+    __try {
+        void** arr = static_cast<void**>(g_ueMalloc(2 * sizeof(void*), 8));
+        if (!arr) return false;
+        arr[0] = f0;
+        arr[1] = f1;
+        auto p = static_cast<uint8_t*>(def);
+        *reinterpret_cast<void***>(p + 0x40) = arr;
+        *reinterpret_cast<int32_t*>(p + 0x48) = 2;
+        *reinterpret_cast<int32_t*>(p + 0x4C) = 2;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+static bool SafeClearNestedArray(void* nestedFrag) {
+    if (!nestedFrag) return false;
+    __try {
+        auto p = static_cast<uint8_t*>(nestedFrag);
+        *reinterpret_cast<void**>(p + 0x28) = nullptr;
+        *reinterpret_cast<int32_t*>(p + 0x30) = 0;
+        *reinterpret_cast<int32_t*>(p + 0x34) = 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+static bool SafeSetOptionsArray(void* optFrag, const DeckSettingSpec& spec) {
+    if (!optFrag || !g_ueMalloc) return false;
+    __try {
+        size_t bytes = static_cast<size_t>(spec.numChoices) * 48;
+        uint8_t* buf = static_cast<uint8_t*>(g_ueMalloc(bytes, 8));
+        if (!buf) return false;
+        memset(buf, 0, bytes);
+        for (int32_t i = 0; i < spec.numChoices; ++i) {
+            uint8_t* e = buf + static_cast<size_t>(i) * 48;
+            SafeInitFTextUe(e + 0x00, spec.choices[i].display);
+            SafeInitFTextUe(e + 0x10, spec.choices[i].desc);
+            SafeSetFStringUe(reinterpret_cast<FString*>(e + 0x20), spec.choices[i].value);
+        }
+        auto p = static_cast<uint8_t*>(optFrag);
+        *reinterpret_cast<void**>(p + 0x68) = buf;
+        *reinterpret_cast<int32_t*>(p + 0x70) = spec.numChoices;
+        *reinterpret_cast<int32_t*>(p + 0x74) = spec.numChoices;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+static int32_t LookupDeckFragId(const void* frag) {
+    if (!frag) return -1;
+    AcquireSRWLockShared(&g_deckMenuLock);
+    auto it = g_deckFrags.find(frag);
+    int32_t id = (it != g_deckFrags.end()) ? it->second : -1;
+    ReleaseSRWLockShared(&g_deckMenuLock);
+    return id;
+}
+static bool SafeNotifyVmChanged(WeakVmRef ref) {
+    if (!ref.vm || ref.serial == 0 || !g_vmValueChanged) return false;
+    FUObjectItem* item = SafeGetObjItem(ref.idx);
+    if (!item) return false;
+    __try {
+        if (item->Object == ref.vm && item->SerialNumber == ref.serial &&
+            !(item->Flags & (0x04000000 | 0x08000000 | 0x20000000))) {
+            g_vmValueChanged(ref.vm, nullptr, nullptr, nullptr);
+            return true;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    return false;
+}
+static bool SafeVmReadSerial(void* vm, int32_t& idx, int32_t& serial) {
+    idx = SafeGetObjIndex(vm);
+    FUObjectItem* item = SafeGetObjItem(idx);
+    if (!item) return false;
+    __try {
+        if (item->Object == vm) { serial = item->SerialNumber; return serial != 0; }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    return false;
+}
+
+static uint8_t __fastcall Hook_FragGetVis(const void* self) {
+    if (LookupDeckFragId(self) >= 0) return 0; // ESettingVisiblityType::Visible
+    return g_origFragGetVis(self);
+}
+static uint8_t __fastcall Hook_FragApply(const void* self) {
+    if (LookupDeckFragId(self) >= 0) return 1;
+    return g_origFragApply(self);
+}
+static uint8_t __fastcall Hook_FragGetCur(const void* self, FString* outVal) {
+    int32_t id = LookupDeckFragId(self);
+    if (id >= 0) {
+        wchar_t buf[32];
+        swprintf_s(buf, L"%d", GetDeckSettingInt(id));
+        return SafeSetFStringUe(outVal, buf) ? 1 : 0;
+    }
+    return g_origFragGetCur(self, outVal);
+}
+static uint8_t __fastcall Hook_FragGetDef(const void* self, FString* outVal) {
+    int32_t id = LookupDeckFragId(self);
+    if (id >= 0) {
+        return SafeSetFStringUe(outVal, kDeckSettings[id].defaultVal) ? 1 : 0;
+    }
+    return g_origFragGetDef(self, outVal);
+}
+static uint8_t __fastcall Hook_FragSetVal(const void* self, const FString* newVal) {
+    int32_t id = LookupDeckFragId(self);
+    if (id >= 0) {
+        std::string s;
+        if (newVal && SafeReadFStringToStd(*newVal, s, false)) {
+            int32_t v = atoi(s.c_str());
+            SetDeckSettingInt(id, v);
+        }
+        WeakVmRef ref;
+        AcquireSRWLockShared(&g_deckMenuLock);
+        auto it = g_fragToVm.find(self);
+        if (it != g_fragToVm.end()) ref = it->second;
+        ReleaseSRWLockShared(&g_deckMenuLock);
+        SafeNotifyVmChanged(ref);
+        return 1;
+    }
+    return g_origFragSetVal(self, newVal);
+}
+static void __fastcall Hook_OptionsVMRefresh(void* vm) {
+    g_origOptionsVMRefresh(vm);
+    if (!vm || !g_vmGetOptFrag) return;
+    void* frag = nullptr;
+    __try { frag = g_vmGetOptFrag(vm); } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+    if (!frag || LookupDeckFragId(frag) < 0) return;
+    int32_t idx = -1, serial = 0;
+    if (SafeVmReadSerial(vm, idx, serial)) {
+        AcquireSRWLockExclusive(&g_deckMenuLock);
+        g_fragToVm[frag] = {vm, idx, serial};
+        ReleaseSRWLockExclusive(&g_deckMenuLock);
+    }
+}
+
+static void TryInjectDeckMenuSettings() {
+    if (g_deckMenuInjected || !g_objObjects || !g_objObjects->Objects || !g_staticDupObj || !g_findUiFrag || !g_findOptFrag || !g_getNestedFrag) return;
+    int32_t numObjs = 0;
+    if (!SafeReadNumObjs(&numObjs) || numObjs <= 0 || numObjs > 2000000) return;
+
+    void* usGraphics = nullptr;
+    void* usQuality = nullptr;
+    void* usBoolTmpl = nullptr;
+    void* usBoolFallback = nullptr;
+    std::unordered_map<const void*, bool> clsIsDef;
+
+    for (int32_t i = 0; i < numObjs; ++i) {
+        void* obj = nullptr; int32_t flags = 0;
+        if (!ReadUObjSlot(i, obj, flags)) continue;
+        if (flags & (0x04000000 | 0x08000000 | 0x20000000)) continue;
+        const void* cls = SafeReadPtr(obj, 0x10);
+        if (!cls) continue;
+        bool isDef = false;
+        auto it = clsIsDef.find(cls);
+        if (it != clsIsDef.end()) isDef = it->second;
+        else {
+            std::string cp = ObjPathLower(cls);
+            isDef = (cp.find("bitreactorusersettingdefinition") != std::string::npos);
+            clsIsDef.emplace(cls, isDef);
+        }
+        if (!isDef) continue;
+        std::string p = ObjPathLower(obj);
+        if (p.find("default__") != std::string::npos) continue;
+        if (p.size() >= 12 && p.compare(p.size() - 12, 12, ".us_graphics") == 0) usGraphics = obj;
+        else if (p.size() >= 20 && p.compare(p.size() - 20, 20, ".us_graphics_quality") == 0) usQuality = obj;
+        else if (p.find(".us_graphics_quality_objecthiding") != std::string::npos) usBoolTmpl = obj;
+        else if (!usBoolFallback) {
+            void* of = SafeFindOptFrag(obj);
+            if (of && ObjPathLower(SafeReadPtr(of, 0x10)).find("optionsfragmentbool") != std::string::npos) {
+                usBoolFallback = obj;
+            }
+        }
+    }
+    if (!usBoolTmpl) usBoolTmpl = usBoolFallback;
+    if (!usGraphics || !usQuality || !usBoolTmpl) return;
+
+    void* gfxNested = SafeGetNestedFrag(usGraphics);
+    void* qOuter = const_cast<void*>(SafeReadPtr(usQuality, 0x20));
+    void* tOuter = const_cast<void*>(SafeReadPtr(usBoolTmpl, 0x20));
+    void* origQUi = SafeFindUiFrag(usQuality);
+    void* origQNested = SafeGetNestedFrag(usQuality);
+    void* origTUi = SafeFindUiFrag(usBoolTmpl);
+    void* origTOpt = SafeFindOptFrag(usBoolTmpl);
+    if (!gfxNested || !qOuter || !tOuter || !origQUi || !origQNested || !origTUi || !origTOpt) return;
+
+    void* deckHeader = SafeDupObj(usQuality, qOuter, L"US_Graphics_SteamDeck");
+    if (!deckHeader) { LogLine("[MENU] ERR dup deckHeader failed"); g_deckMenuInjected = true; return; }
+    SafeRootUObject(deckHeader);
+
+    void* hdrUi = SafeFindUiFrag(deckHeader);
+    void* hdrNested = SafeGetNestedFrag(deckHeader);
+    if (!hdrUi || hdrUi == origQUi) hdrUi = SafeDupObj(origQUi, deckHeader, L"DeckHdrUI");
+    if (!hdrNested || hdrNested == origQNested) hdrNested = SafeDupObj(origQNested, deckHeader, L"DeckHdrNested");
+    if (!hdrUi || !hdrNested) { LogLine("[MENU] ERR header fragments invalid"); g_deckMenuInjected = true; return; }
+    SafeRootUObject(hdrUi);
+    SafeRootUObject(hdrNested);
+    SafeSetFragments2(deckHeader, hdrUi, hdrNested);
+    SafeClearNestedArray(hdrNested);
+    auto hdrUiBytes = static_cast<uint8_t*>(hdrUi);
+    SafeAssignFTextUe(hdrUiBytes + 0x28, L"Steam Deck Optimization");
+    SafeAssignFTextUe(hdrUiBytes + 0x48, L"Engine-level optimizations for Steam Deck OLED. Saved to SWZC_DeckNative.ini.");
+    SafeAssignFTextUe(hdrUiBytes + 0x58, L"Engine-level optimizations for Steam Deck OLED. Saved to SWZC_DeckNative.ini.");
+
+    int injected = 0;
+    for (int32_t i = 0; i < kNumDeckSettings; ++i) {
+        const auto& spec = kDeckSettings[i];
+        void* rowDef = SafeDupObj(usBoolTmpl, tOuter, spec.assetName);
+        if (!rowDef) continue;
+        SafeRootUObject(rowDef);
+        void* rowUi = SafeFindUiFrag(rowDef);
+        void* rowOpt = SafeFindOptFrag(rowDef);
+        if (!rowUi || rowUi == origTUi) rowUi = SafeDupObj(origTUi, rowDef, L"DeckRowUI");
+        if (!rowOpt || rowOpt == origTOpt) rowOpt = SafeDupObj(origTOpt, rowDef, L"DeckRowOpt");
+        if (!rowUi || !rowOpt) continue;
+        SafeRootUObject(rowUi);
+        SafeRootUObject(rowOpt);
+        SafeSetFragments2(rowDef, rowUi, rowOpt);
+        auto rb = static_cast<uint8_t*>(rowUi);
+        SafeAssignFTextUe(rb + 0x28, spec.title);
+        SafeAssignFTextUe(rb + 0x48, spec.desc);
+        SafeAssignFTextUe(rb + 0x58, spec.desc);
+        if (!SafeSetOptionsArray(rowOpt, spec)) continue;
+        AcquireSRWLockExclusive(&g_deckMenuLock);
+        g_deckFrags[rowOpt] = spec.id;
+        ReleaseSRWLockExclusive(&g_deckMenuLock);
+        if (SafeAppendSoftObjPtr(hdrNested, rowDef)) injected++;
+    }
+    if (injected > 0 && SafeAppendSoftObjPtr(gfxNested, deckHeader)) {
+        g_deckMenuInjected = true;
+        LogLine("[MENU] Injected Steam Deck Optimization section + %d native rows into US_Graphics!", injected);
+    } else {
+        LogLine("[MENU] ERR inject failed (injected=%d)", injected);
+        g_deckMenuInjected = true;
+    }
+}
+
+// Native FSR 3.1 Frame Generation Hooks & Diagnostics
+static HRESULT __fastcall Hook_FFXCreateSwapChainForHwnd(void* self, void* pDevice, HWND hWnd, const void* pDesc, const void* pFsDesc, void* pOutput, void** ppSwapChain) {
+    HRESULT hr = g_origCreateSwapChainForHwnd(self, pDevice, hWnd, pDesc, pFsDesc, pOutput, ppSwapChain);
+    uint64_t n = g_ffxSwapChainCalls.fetch_add(1, std::memory_order_relaxed) + 1;
+    g_ffxSwapChainLastHr.store(static_cast<int64_t>(hr), std::memory_order_relaxed);
+    bool fgDll = (GetModuleHandleW(L"amd_fidelityfx_framegeneration_dx12.dll") != nullptr);
+    LogLine("[FG] FFX CreateSwapChainForHwnd #%llu hr=0x%08lX fgDll=%d outSC=%p",
+            (unsigned long long)n, (unsigned long)hr, fgDll ? 1 : 0, ppSwapChain ? *ppSwapChain : nullptr);
+    return hr;
+}
+static void* __fastcall Hook_FFXCreateCustomPresent(void* self, void* backend, uint32_t flags, uint64_t renderSz, uint64_t displaySz, void* p5, void* p6, int32_t fmt, int32_t api) {
+    void* ret = g_origCreateCustomPresent(self, backend, flags, renderSz, displaySz, p5, p6, fmt, api);
+    g_ffxCustomPresentPtr.store(reinterpret_cast<uint64_t>(ret), std::memory_order_relaxed);
+    LogLine("[FG] FFX CreateCustomPresent ret=%p flags=0x%X r=%ux%u d=%ux%u fmt=%d api=%d",
+            ret, flags, (uint32_t)(renderSz & 0xFFFFFFFF), (uint32_t)(renderSz >> 32),
+            (uint32_t)(displaySz & 0xFFFFFFFF), (uint32_t)(displaySz >> 32), fmt, api);
+    return ret;
+}
+static void __fastcall Hook_SetFrameGeneration(void* self, const uint8_t* pMode) {
+    uint8_t mode = 0, canApply = 0, appActive = 0;
+    uint8_t localMode = 0;
+    const uint8_t* passMode = pMode;
+    if (self && pMode) {
+        __try {
+            mode = *pMode;
+            canApply = *(static_cast<const uint8_t*>(self) + 0x392);
+            appActive = *(static_cast<const uint8_t*>(self) + 0x393);
+            if (g_fgLockOn.load(std::memory_order_relaxed) && appActive != 0) {
+                localMode = 1;
+                passMode = &localMode;
+                mode = 1;
+                *(static_cast<uint8_t*>(self) + 0x392) = 1;
+                canApply = 1;
+            } else if (g_fgForceCanApply.load(std::memory_order_relaxed) && mode != 0 && appActive != 0) {
+                *(static_cast<uint8_t*>(self) + 0x392) = 1;
+                canApply = 1;
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+    g_fgLastMode.store(mode, std::memory_order_relaxed);
+    g_fgLastCanApply.store(canApply, std::memory_order_relaxed);
+    g_fgLastAppActive.store(appActive, std::memory_order_relaxed);
+    LogLine("[FG] SetFrameGeneration(mode=%u) canApply=%u appActive=%u force=%d lock=%d",
+            mode, canApply, appActive, g_fgForceCanApply.load(std::memory_order_relaxed)?1:0, g_fgLockOn.load(std::memory_order_relaxed)?1:0);
+    g_origSetFrameGen(self, passMode);
+}
+static void __fastcall Hook_FFXInterpFrame(void* self, void* gb) {
+    g_ffxInterpFrameCalls.fetch_add(1, std::memory_order_relaxed);
+    g_origInterpFrame(self, gb);
+}
+static uint8_t __fastcall Hook_FFXInterpView(void* self, void* gb, void* cp, const void* sv, const void* vd, void* t1, void* t2, void* t3, uint32_t vi) {
+    g_ffxInterpViewCalls.fetch_add(1, std::memory_order_relaxed);
+    uint8_t ok = g_origInterpView(self, gb, cp, sv, vd, t1, t2, t3, vi);
+    if (ok) g_ffxInterpViewOk.fetch_add(1, std::memory_order_relaxed);
+    return ok;
+}
+static std::string BuildFgStatus() {
+    bool fgDll = (GetModuleHandleW(L"amd_fidelityfx_framegeneration_dx12.dll") != nullptr);
+    int32_t fiEnabled = -1, ovSCVar = -1, ovSCData = -1, fsrAllowed = -1, fsrFgAllowed = -1, fsrFgGate = -1;
+    __try {
+        using FnGetInt = int32_t(__fastcall*)(void*);
+        void* cv1 = *reinterpret_cast<void**>(g_exeBase + 0x0F5266B0);
+        if (cv1) { void** vt = *reinterpret_cast<void***>(cv1); fiEnabled = reinterpret_cast<FnGetInt>(vt[0xC0/8])(cv1); }
+        void* cv2 = *reinterpret_cast<void**>(g_exeBase + 0x0F526740);
+        if (cv2) { void** vt = *reinterpret_cast<void***>(cv2); ovSCVar = reinterpret_cast<FnGetInt>(vt[0xC0/8])(cv2); }
+        int32_t* pOv = *reinterpret_cast<int32_t**>(g_exeBase + 0x0F526748);
+        if (pOv) ovSCData = *pOv;
+        uint8_t* p1 = *reinterpret_cast<uint8_t**>(g_exeBase + 0x0F527048);
+        if (p1) fsrAllowed = *p1;
+        uint8_t* p2 = *reinterpret_cast<uint8_t**>(g_exeBase + 0x0F527030);
+        if (p2) fsrFgAllowed = *p2;
+        uint8_t* p3 = *reinterpret_cast<uint8_t**>(g_exeBase + 0x0F527018);
+        if (p3) fsrFgGate = *p3;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    char b[460];
+    snprintf(b, sizeof(b),
+             "FG dllLoaded=%d swapChainCalls=%llu swapChainHr=0x%08lX customPresent=0x%llX interpF=%llu interpV=%llu interpOk=%llu lastMode=%u canApply=%u appActive=%u force=%d fiEnabled=%d ovSC=%d/%d fsrA=%d fsrFgA=%d fsrFgGate=%d\n",
+             fgDll?1:0,
+             (unsigned long long)g_ffxSwapChainCalls.load(std::memory_order_relaxed),
+             (unsigned long)g_ffxSwapChainLastHr.load(std::memory_order_relaxed),
+             (unsigned long long)g_ffxCustomPresentPtr.load(std::memory_order_relaxed),
+             (unsigned long long)g_ffxInterpFrameCalls.load(std::memory_order_relaxed),
+             (unsigned long long)g_ffxInterpViewCalls.load(std::memory_order_relaxed),
+             (unsigned long long)g_ffxInterpViewOk.load(std::memory_order_relaxed),
+             g_fgLastMode.load(), g_fgLastCanApply.load(), g_fgLastAppActive.load(),
+             g_fgForceCanApply.load()?1:0, fiEnabled, ovSCVar, ovSCData, fsrAllowed, fsrFgAllowed, fsrFgGate);
+    return b;
+}
+
+static void SafeCallSetFfxFg(uint8_t on) {
+    __try {
+        using FnSetFfxFg = void(__fastcall*)(uint8_t);
+        auto fn = reinterpret_cast<FnSetFfxFg>(g_exeBase + 0x08C8BFD0);
+        // Bounce so 0x08C8BFD0 never early-returns when fiEnabled == on but ovSC != on
+        fn(on ? 0 : 1);
+        fn(on ? 1 : 0);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
 static void PollBenchCommandPipe(void* world, int64_t now) {
@@ -1427,6 +2378,60 @@ static void PollBenchCommandPipe(void* world, int64_t now) {
             g_clsPolicyMs.clear();
             ReleaseSRWLockExclusive(&g_clsPolicyLock);
             resp += "OK NO_COORD=1\n";
+        } else if (line == "@GPU_PROF") {
+            resp += GpuProf::RunCaptureSync(2);
+        } else if (line == "@GPU_PASSES") {
+            resp += GpuProf::RunPassCaptureSync(2);
+        } else if (line == "@CPU_PROF") {
+            AcquireSRWLockExclusive(&g_cpuProfLock);
+            g_cpuComp.clear(); g_cpuAct.clear(); g_cpuBp.clear(); g_cpuSlate.clear();
+            ReleaseSRWLockExclusive(&g_cpuProfLock);
+            for (int g = 0; g < 8; ++g) { g_cpuTickGroupQpc[g].store(0); g_cpuTickGroupCalls[g].store(0); }
+            g_cpuSendEofQpc.store(0); g_cpuSendEofCalls.store(0);
+            g_cpuSlateTickQpc.store(0); g_cpuSlateTickCalls.store(0);
+            g_cpuProfFrames.store(0, std::memory_order_relaxed);
+            g_cpuWorldTickQpc.store(0, std::memory_order_relaxed);
+            g_cpuProfStartQpc = QpcNow();
+            g_cpuProfArmed.store(true, std::memory_order_release);
+            resp += "CPU_PROF_ARMED\n";
+        } else if (line.rfind("@SET_DX12_VRS ", 0) == 0) {
+            int m = atoi(line.c_str() + 14);
+            GpuProf::g_dx12VrsMode.store(m, std::memory_order_relaxed);
+            char b[128];
+            snprintf(b, sizeof(b), "OK DX12_VRS=%d fn=%d v2x2=%llu v1x1=%llu\n",
+                     m, GpuProf::g_fnRSSetShadingRate ? 1 : 0,
+                     (unsigned long long)GpuProf::g_vrs2x2Calls.load(),
+                     (unsigned long long)GpuProf::g_vrs1x1Calls.load());
+            resp += b;
+        } else if (line.rfind("@SET_IDLE_ANIM ", 0) == 0) {
+            int m = atoi(line.c_str() + 15);
+            g_idleAnimMs.store(m, std::memory_order_relaxed);
+            char b[96];
+            snprintf(b, sizeof(b), "OK IDLE_ANIM=%d statOwners=%zu\n", m, g_stationaryOwners.size());
+            resp += b;
+        } else if (line.rfind("@SET_SCENECAP_MS ", 0) == 0) {
+            int m = atoi(line.c_str() + 17);
+            g_sceneCapMinMs.store(m, std::memory_order_relaxed);
+            char b[128];
+            snprintf(b, sizeof(b), "OK SCENECAP_MS=%d pass=%llu skip=%llu\n",
+                     m, (unsigned long long)g_scPass.load(), (unsigned long long)g_scSkip.load());
+            resp += b;
+        } else if (line == "@FG_STATUS") {
+            resp += BuildFgStatus();
+        } else if (line.rfind("@FG_FORCE_CAN_APPLY ", 0) == 0) {
+            bool on = (atoi(line.c_str() + 20) != 0);
+            g_fgForceCanApply.store(on, std::memory_order_relaxed);
+            resp += on ? "OK FG_FORCE_CAN_APPLY=1\n" : "OK FG_FORCE_CAN_APPLY=0\n";
+        } else if (line.rfind("@SET_FG ", 0) == 0) {
+            int on = atoi(line.c_str() + 8);
+            g_fgLockOn.store(on != 0, std::memory_order_relaxed);
+            SafeCallSetFfxFg(on ? 1 : 0);
+            resp += BuildFgStatus();
+        } else if (line == "@MENU_STATUS") {
+            char b[128];
+            snprintf(b, sizeof(b), "MENU injected=%d frags=%zu vms=%zu\n",
+                     g_deckMenuInjected?1:0, g_deckFrags.size(), g_fragToVm.size());
+            resp += b;
         } else if (line == "@SET_NO_COORD 0") {
             g_optNoCoord = false;
             AcquireSRWLockExclusive(&g_clsPolicyLock);
@@ -1459,8 +2464,18 @@ static void PollBenchCommandPipe(void* world, int64_t now) {
 }
 
 static void __fastcall Hook_WorldTick(void* world, int32_t tickType, float dt) {
+    bool cprof = g_cpuProfArmed.load(std::memory_order_relaxed);
+    int64_t wt0 = cprof ? QpcNow() : 0;
     g_origWorldTick(world, tickType, dt);
     if (!world || !g_pGWorld || world != *g_pGWorld) return;
+    if (cprof) {
+        g_cpuWorldTickQpc.fetch_add(QpcNow() - wt0, std::memory_order_relaxed);
+        uint32_t f = g_cpuProfFrames.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (f >= 120) {
+            g_cpuProfArmed.store(false, std::memory_order_release);
+            DumpCpuProfile();
+        }
+    }
 
     int64_t now = QpcNow();
     if (g_prevWorldFrameQpc != 0) {
@@ -1485,6 +2500,12 @@ static void __fastcall Hook_WorldTick(void* world, int32_t tickType, float dt) {
         AcquireSRWLockExclusive(&g_bpInstLock);
         g_bpInstLastQpc.clear();
         ReleaseSRWLockExclusive(&g_bpInstLock);
+        AcquireSRWLockExclusive(&g_statOwnerLock);
+        g_stationaryOwners.clear();
+        ReleaseSRWLockExclusive(&g_statOwnerLock);
+        AcquireSRWLockExclusive(&g_scLock);
+        g_scLastQpc.clear();
+        ReleaseSRWLockExclusive(&g_scLock);
         std::string wn = ObjPathLower(world);
         LogLine("[WORLD] Entered %s", wn.c_str());
         if (wn.find("mainmenu") != std::string::npos ||
@@ -1496,6 +2517,12 @@ static void __fastcall Hook_WorldTick(void* world, int32_t tickType, float dt) {
     }
 
     PollBenchCommandPipe(world, now);
+    GpuProf::OnWorldFrameTick();
+
+    if (!g_deckMenuInjected && (now - g_lastMenuTryQpc) >= g_qpcFreq) {
+        g_lastMenuTryQpc = now;
+        TryInjectDeckMenuSettings();
+    }
 
     double sinceMs = (double)(now - g_worldLoadQpc) * 1000.0 / (double)g_qpcFreq;
     if (!g_didPass1 && sinceMs >= 2000.0) {
@@ -1535,8 +2562,46 @@ static void __fastcall Hook_WorldTick(void* world, int32_t tickType, float dt) {
 // ---------------------------------------------------------------------------
 // Bootstrap
 // ---------------------------------------------------------------------------
+// v3.3 Slate SImGuiWidget Paint Skip (debug ImGui ticking in Shipping)
+using FnSlatePaint = int32_t(__fastcall*)(void* self, void* a2, void* a3, void* a4, void* a5, int32_t layerId, void* a7, uint8_t a8);
+static FnSlatePaint g_origSlatePaint = nullptr;
+static std::atomic<uint64_t> g_imguiSkipped{0};
+
+static int32_t __fastcall Hook_SlatePaint(void* self, void* a2, void* a3, void* a4, void* a5, int32_t layerId, void* a7, uint8_t a8) {
+    uintptr_t vtbl = self ? reinterpret_cast<uintptr_t>(SafeReadPtr(self, 0)) : 0;
+    if (vtbl == g_exeBase + 0x0DDF4CD0) {
+        g_imguiSkipped.fetch_add(1, std::memory_order_relaxed);
+        return layerId;
+    }
+    bool prof = g_cpuProfArmed.load(std::memory_order_relaxed);
+    int64_t t0 = prof ? QpcNow() : 0;
+    int32_t r = g_origSlatePaint(self, a2, a3, a4, a5, layerId, a7, a8);
+    if (prof && vtbl) {
+        int64_t dq = QpcNow() - t0;
+        AcquireSRWLockExclusive(&g_cpuProfLock);
+        auto& a = g_cpuSlate[vtbl]; a.qpc += dq; a.calls += 1;
+        ReleaseSRWLockExclusive(&g_cpuProfLock);
+    }
+    return r;
+}
+
 static DWORD WINAPI InitThread(LPVOID) {
-    Sleep(200);
+    // Hook D3D12CreateDevice ASAP before UE creates its DX12 device (unless SWZC_NO_DX12HOOK=1)!
+    if (!EnvFlagOn("SWZC_NO_DX12HOOK")) {
+        if (HMODULE d3d12 = LoadLibraryW(L"d3d12.dll")) {
+            if (void* pCreateDev = reinterpret_cast<void*>(GetProcAddress(d3d12, "D3D12CreateDevice"))) {
+                InstallTrampoline(pCreateDev, (void*)&GpuProf::Hook_D3D12CreateDevice, 15, (void**)&GpuProf::g_origCreateDev);
+            }
+        }
+    }
+    // Install native FSR 3.1 Frame Generation hooks ASAP before swapchain creation!
+    g_exeBase = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    InstallTrampoline((void*)(g_exeBase + 0x09F53580), (void*)&Hook_FFXCreateSwapChainForHwnd, 18, (void**)&g_origCreateSwapChainForHwnd);
+    InstallTrampoline((void*)(g_exeBase + 0x09F55E70), (void*)&Hook_FFXCreateCustomPresent, 17, (void**)&g_origCreateCustomPresent);
+    InstallTrampoline((void*)(g_exeBase + 0x08CD4FC0), (void*)&Hook_SetFrameGeneration, 16, (void**)&g_origSetFrameGen);
+    InstallTrampoline((void*)(g_exeBase + 0x09F59D80), (void*)&Hook_FFXInterpFrame, 16, (void**)&g_origInterpFrame);
+    InstallTrampoline((void*)(g_exeBase + 0x09F57CA0), (void*)&Hook_FFXInterpView, 18, (void**)&g_origInterpView);
+    Sleep(150);
     LARGE_INTEGER fq;
     QueryPerformanceFrequency(&fq);
     g_qpcFreq = fq.QuadPart ? fq.QuadPart : 1;
@@ -1558,14 +2623,17 @@ static DWORD WINAPI InitThread(LPVOID) {
     std::wstring pathStr(exePath);
     std::wstring dir = pathStr.substr(0, pathStr.find_last_of(L"\\/"));
     swprintf_s(g_logPath, L"%s\\SWZC_DeckNative.log", dir.c_str());
+    swprintf_s(g_iniPath, L"%s\\SWZC_DeckNative.ini", dir.c_str());
     DeleteFileW(g_logPath);
 
     std::wstring low = pathStr;
     std::transform(low.begin(), low.end(), low.begin(), ::towlower);
     if (low.find(L"swzerocompany") == std::wstring::npos) return 0;
 
-    LogLine("[SWZC_DeckNative v3.2] UE4SS-FREE engine optimizer loaded (base=0x%llX noISM=%d noTickGov=%d noCoord=%d noBpGov=%d noShPrune=%d noIdleMove=%d)",
-            (unsigned long long)g_exeBase, g_optNoIsm?1:0, g_optNoTickGov?1:0, g_optNoCoord?1:0, g_optNoBpGov?1:0, g_optNoShPrune?1:0, g_optNoIdleMove?1:0);
+    LogLine("[SWZC_DeckNative v3.3] UE4SS-FREE engine optimizer loaded (base=0x%llX noISM=%d noTickGov=%d noCoord=%d noBpGov=%d noShPrune=%d noIdleMove=%d dx12=%d fgHooks=%d/%d/%d)",
+            (unsigned long long)g_exeBase, g_optNoIsm?1:0, g_optNoTickGov?1:0, g_optNoCoord?1:0, g_optNoBpGov?1:0, g_optNoShPrune?1:0, g_optNoIdleMove?1:0,
+            GpuProf::g_origCreateDev?1:0, g_origCreateSwapChainForHwnd?1:0, g_origCreateCustomPresent?1:0, g_origSetFrameGen?1:0);
+    LoadDeckIni();
 
     // 1. Pillar 1 Material Quality Split
     uint8_t* pMatGet = FindPatternInModule(exe, "48 89 5C 24 08 0F B6 05 ?? ?? ?? ?? 41 80 F8 04 44 8B 91 68 02 00 00 8B DA 45 0F B6");
@@ -1605,7 +2673,28 @@ static DWORD WINAPI InitThread(LPVOID) {
     g_pGWorld = reinterpret_cast<void**>(g_exeBase + 0x0F519D68);
     g_objObjects = reinterpret_cast<TUObjectArray*>(g_exeBase + 0x0F11A090 + 0x10);
 
-    // 3. Install Tick Governor + BP Function Governor (skip BP hook if UE4SS is loaded!) + UWorld::Tick trampolines
+    // Option 2: Native BitReactor Graphics Menu Injection RVAs (Build 26445778)
+    g_ueMalloc = reinterpret_cast<FnFMemMalloc>(g_exeBase + 0x041FF8A0);
+    g_ueRealloc = reinterpret_cast<FnFMemRealloc>(g_exeBase + 0x041FF9C0);
+    g_ftextFromStr = reinterpret_cast<FnFTextFromStr>(g_exeBase + 0x04237790);
+    g_ftextAssign = reinterpret_cast<FnFTextAssign>(g_exeBase + 0x041B3510);
+    g_fnameCtor = reinterpret_cast<FnFNameCtor>(g_exeBase + 0x0436D740);
+    g_staticDupObj = reinterpret_cast<FnStaticDupObj>(g_exeBase + 0x045E1C20);
+    g_fuobjSetFlags = reinterpret_cast<FnFUObjSetFlags>(g_exeBase + 0x044DD2F0);
+    g_allocSerial = reinterpret_cast<FnAllocSerial>(g_exeBase + 0x045D3A30);
+    g_findUiFrag = reinterpret_cast<FnFindFrag>(g_exeBase + 0x08C70490);
+    g_findOptFrag = reinterpret_cast<FnFindFrag>(g_exeBase + 0x08CE3060);
+    g_getNestedFrag = reinterpret_cast<FnGetNestedFrag>(g_exeBase + 0x08CEA5D0);
+    g_vmGetOptFrag = reinterpret_cast<FnOptionsVMGetFrag>(g_exeBase + 0x098FBF10);
+    g_vmValueChanged = reinterpret_cast<FnOptionsVMChanged>(g_exeBase + 0x098E5BF0);
+
+    // 3. Install Tick Governor + BP Function Governor (skip BP hook if UE4SS is loaded!) + Menu + UWorld::Tick trampolines
+    InstallTrampoline((void*)(g_exeBase + 0x08CEAD60), (void*)&Hook_FragSetVal, 15, (void**)&g_origFragSetVal);
+    InstallTrampoline((void*)(g_exeBase + 0x08CEAFC0), (void*)&Hook_FragGetCur, 16, (void**)&g_origFragGetCur);
+    InstallTrampoline((void*)(g_exeBase + 0x08CEB1E0), (void*)&Hook_FragApply, 15, (void**)&g_origFragApply);
+    InstallTrampoline((void*)(g_exeBase + 0x08CEB250), (void*)&Hook_FragGetDef, 16, (void**)&g_origFragGetDef);
+    InstallTrampoline((void*)(g_exeBase + 0x08CEB480), (void*)&Hook_FragGetVis, 18, (void**)&g_origFragGetVis);
+    InstallTrampoline((void*)(g_exeBase + 0x098E5500), (void*)&Hook_OptionsVMRefresh, 20, (void**)&g_origOptionsVMRefresh);
     if (!g_optNoTickGov) {
         InstallTrampoline((void*)(g_exeBase + 0x06DF9390), (void*)&Hook_CompTick, 15, (void**)&g_origCompTick);
         InstallTrampoline((void*)(g_exeBase + 0x06BAC890), (void*)&Hook_ActorTick, 14, (void**)&g_origActorTick);
@@ -1614,9 +2703,17 @@ static DWORD WINAPI InitThread(LPVOID) {
     if (!g_optNoBpGov && !hasUe4ss) {
         InstallTrampoline((void*)(g_exeBase + 0x045B8520), (void*)&Hook_BPFunc, 15, (void**)&g_origBpFunc);
     }
+    InstallTrampoline((void*)(g_exeBase + 0x047B56B0), (void*)&Hook_SlatePaint, 15, (void**)&g_origSlatePaint);
+    InstallTrampoline((void*)(g_exeBase + 0x05C63A60), (void*)&Hook_UpdateSceneCap, 21, (void**)&g_origUpdateSceneCap);
+    InstallTrampoline((void*)(g_exeBase + 0x07846390), (void*)&Hook_RunTickGroup, 14, (void**)&g_origRunTickGroup);
+    InstallTrampoline((void*)(g_exeBase + 0x072BB850), (void*)&Hook_SendEof, 17, (void**)&g_origSendEof);
+    InstallTrampoline((void*)(g_exeBase + 0x0488CD10), (void*)&Hook_SlateTick, 18, (void**)&g_origSlateTick);
     InstallTrampoline((void*)(g_exeBase + 0x072BC5C0), (void*)&Hook_WorldTick, 18, (void**)&g_origWorldTick);
-    LogLine("[HOOKS] TickGov(Comp=%d Actor=%d) BpGov=%d(ue4ss=%d) WorldTick=%d",
-            g_origCompTick?1:0, g_origActorTick?1:0, g_origBpFunc?1:0, hasUe4ss?1:0, g_origWorldTick?1:0);
+    LogLine("[HOOKS] TickGov(Comp=%d Actor=%d) BpGov=%d(ue4ss=%d) Slate=%d ScCap=%d Phase=%d/%d/%d Menu=%d/%d/%d/%d/%d/%d WorldTick=%d",
+            g_origCompTick?1:0, g_origActorTick?1:0, g_origBpFunc?1:0, hasUe4ss?1:0, g_origSlatePaint?1:0,
+            g_origUpdateSceneCap?1:0, g_origRunTickGroup?1:0, g_origSendEof?1:0, g_origSlateTick?1:0,
+            g_origFragSetVal?1:0, g_origFragGetCur?1:0, g_origFragApply?1:0, g_origFragGetDef?1:0, g_origFragGetVis?1:0, g_origOptionsVMRefresh?1:0,
+            g_origWorldTick?1:0);
     return 0;
 }
 

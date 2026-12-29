@@ -29,7 +29,7 @@ foreach ($f in @("Engine.ini","DeviceProfiles.ini","Scalability.ini","GameUserSe
 
 # 3. Remove native version.dll, Layer 2 SWZC_DeckOptimizer mod and restore UE4SS-settings.ini
 $Win64 = Join-Path $GameDir "SWZeroCompany\Binaries\Win64"
-foreach ($nf in @("version.dll","SWZC_DeckNative.log")) {
+foreach ($nf in @("version.dll","SWZC_DeckNative.log","SWZC_DeckNative.ini")) {
     $np = Join-Path $Win64 $nf
     if (Test-Path $np) {
         Remove-Item $np -Force
